@@ -1035,3 +1035,9 @@ class BundleManifest(_message.Message):
     signer_public_key: bytes
     expires_at: _timestamp_pb2.Timestamp
     def __init__(self, bundle_version: _Optional[str] = ..., trace_id: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., source_org: _Optional[str] = ..., source_project: _Optional[str] = ..., source_env: _Optional[str] = ..., replayability: _Optional[_Union[ReplayabilityManifest, _Mapping]] = ..., redaction_policy_applied: _Optional[str] = ..., content_index: _Optional[_Mapping[str, bytes]] = ..., signature: _Optional[bytes] = ..., signer_public_key: _Optional[bytes] = ..., expires_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
+class EventBatch(_message.Message):
+    __slots__ = ("events",)
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
+    events: _containers.RepeatedCompositeFieldContainer[Event]
+    def __init__(self, events: _Optional[_Iterable[_Union[Event, _Mapping]]] = ...) -> None: ...

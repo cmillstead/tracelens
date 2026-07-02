@@ -1,16 +1,18 @@
 """HTTP transport. Spec: SPEC_3 §9.2 (`POST /v1/events`, gzip, auth header);
 SPEC_4 §12 (`POST /v1/events`: <=1000 events, <=8 MiB gzipped, protobuf or JSON).
 
-Wire format note (deviation from the naive reading of §9.2): tlp.proto (S1.2
-scaffold) does not define a `Batch`/`EventBatch` wrapper message, so there is no
-single protobuf value that "is" a batch to serialize as `application/x-protobuf`.
-Per SPEC_4 §12 the ingestion endpoint explicitly accepts "protobuf or JSON" for
-individual events; the simplest spec-compliant implementation of a *batch* today
-is a JSON array of proto3-JSON-encoded events (`google.protobuf.json_format.
-MessageToDict` per event), gzip-compressed, `Content-Type: application/json`,
-`Content-Encoding: gzip`. Binary batch framing (a real `Batch` message, additive
-per CLAUDE.md rule 13) is deferred to S1.4 when the server side lands — tracked
-here rather than invented silently.
+Wire format (resolved in S1.4): the primary wire format is a serialized
+`tlp.v2.EventBatch` protobuf message (proto/tlp/v2/tlp.proto, additive per
+CLAUDE.md rule 13), gzip-compressed, sent as `Content-Type:
+application/x-protobuf` + `Content-Encoding: gzip`. This replaces the interim
+JSON-array-only mode that shipped in S1.2/S1.3 (tracked then as "binary batch
+framing deferred to S1.4").
+
+A debug JSON mode remains available via `json_mode=True`: a JSON array of
+proto3-JSON-encoded events (`google.protobuf.json_format.MessageToDict` per
+event), still gzip-compressed, sent as `Content-Type: application/json` +
+`Content-Encoding: gzip`. This dialect is useful for humans reading spool/
+debug dumps and is accepted by the server per SPEC_4 §12 ("protobuf or JSON").
 """
 
 from __future__ import annotations
@@ -32,27 +34,43 @@ class HttpTransport:
     """POSTs a batch to `{endpoint}/v1/events`. Falls back to the file spool
     (SPEC_1 §4.1) once the client's retry budget for a batch is exhausted —
     the fallback itself is invoked by the client (see client.py), not here;
-    this class only classifies+raises so the caller can decide."""
+    this class only classifies+raises so the caller can decide.
 
-    def __init__(self, config: object, timeout_s: float = 10.0) -> None:
+    Wire format: protobuf `EventBatch` (default) or debug JSON array
+    (`json_mode=True`), always gzip'd.
+    """
+
+    def __init__(
+        self,
+        config: object,
+        timeout_s: float = 10.0,
+        json_mode: bool = False,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
         self._endpoint: str = getattr(config, "endpoint", "http://localhost:9090")
         self._api_key: str | None = getattr(config, "api_key", None)
         self._timeout_s = timeout_s
-        self._client = httpx.Client(timeout=timeout_s)
+        self._json_mode = json_mode
+        self._client = httpx.Client(timeout=timeout_s, transport=transport)
 
     def _headers(self) -> dict[str, str]:
         headers = {
-            "Content-Type": "application/json",
+            "Content-Type": "application/json" if self._json_mode else "application/x-protobuf",
             "Content-Encoding": "gzip",
         }
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
         return headers
 
+    def _encode(self, batch: list[tlp_pb2.Event]) -> bytes:
+        if self._json_mode:
+            return json.dumps(
+                [MessageToDict(evt, preserving_proto_field_name=True) for evt in batch]
+            ).encode("utf-8")
+        return tlp_pb2.EventBatch(events=batch).SerializeToString()
+
     def send(self, batch: list[tlp_pb2.Event]) -> None:
-        body = json.dumps(
-            [MessageToDict(evt, preserving_proto_field_name=True) for evt in batch]
-        ).encode("utf-8")
+        body = self._encode(batch)
         compressed = gzip.compress(body)
 
         url = f"{self._endpoint.rstrip('/')}/v1/events"

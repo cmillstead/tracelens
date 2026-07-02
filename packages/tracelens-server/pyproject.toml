@@ -10,3 +10,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tracelens_server"]
+artifacts = ["src/tracelens_server/storage/migrations/sqlite/*.sql"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/tracelens_server/storage/migrations/sqlite/*.sql"]

@@ -653,3 +653,14 @@ message BundleManifest {
   bytes signer_public_key = 11;
   optional google.protobuf.Timestamp expires_at = 12;
 }
+
+// ---------------------------------------------------------------------------
+// Ingest wire framing (SPEC_4 §12) — additive, S1.4
+// ---------------------------------------------------------------------------
+
+// Binary batch envelope for POST /v1/events. Wraps a list of Events so the
+// SDK can ship `application/x-protobuf` instead of a JSON array (CLAUDE.md
+// rule 13: additive only; new message, own field numbering).
+message EventBatch {
+  repeated Event events = 1;
+}

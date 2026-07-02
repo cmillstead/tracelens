@@ -1,10 +1,16 @@
-"""transports/*.py: file spool + stdout + none. Spec: SPEC_3 §9.2; SPEC_1 §4.1."""
+"""transports/*.py: file spool + stdout + none + http. Spec: SPEC_3 §9.2; SPEC_1 §4.1."""
 
 from __future__ import annotations
 
+import gzip
 import json
 
+import httpx
+import pytest
+from google.protobuf.json_format import Parse
+from tracelens.transports import PermanentTransportError, TransientTransportError
 from tracelens.transports.file import FileTransport
+from tracelens.transports.http import HttpTransport, HttpWithSpoolFallback
 from tracelens.transports.none import NoneTransport
 from tracelens.transports.stdout import StdoutTransport
 from tracelens_core.generated.tlp.v2 import tlp_pb2
@@ -70,3 +76,105 @@ def test_stdout_transport_writes_json_lines(capsys):
     captured = capsys.readouterr()
     parsed = json.loads(captured.out.strip())
     assert parsed["event_id"] == "evt-1"
+
+
+class _Config:
+    def __init__(self, endpoint: str = "http://localhost:9090", api_key: str | None = None):
+        self.endpoint = endpoint
+        self.api_key = api_key
+
+
+def _mock_transport(handler):
+    return httpx.MockTransport(handler)
+
+
+def test_http_transport_protobuf_mode_happy_path():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["headers"] = request.headers
+        captured["body"] = request.content
+        return httpx.Response(200, json={"accepted": 2, "rejected": []})
+
+    transport = HttpTransport(_Config(), transport=_mock_transport(handler))
+    batch = [_event(1), _event(2)]
+    transport.send(batch)
+
+    headers = captured["headers"]
+    assert headers["content-type"] == "application/x-protobuf"
+    assert headers["content-encoding"] == "gzip"
+
+    decompressed = gzip.decompress(captured["body"])
+    parsed_batch = tlp_pb2.EventBatch()
+    parsed_batch.ParseFromString(decompressed)
+    assert [e.event_id for e in parsed_batch.events] == ["evt-1", "evt-2"]
+
+
+def test_http_transport_json_mode_happy_path():
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["headers"] = request.headers
+        captured["body"] = request.content
+        return httpx.Response(200, json={"accepted": 1, "rejected": []})
+
+    transport = HttpTransport(_Config(), json_mode=True, transport=_mock_transport(handler))
+    batch = [_event(1)]
+    transport.send(batch)
+
+    headers = captured["headers"]
+    assert headers["content-type"] == "application/json"
+    assert headers["content-encoding"] == "gzip"
+
+    decompressed = gzip.decompress(captured["body"])
+    parsed = json.loads(decompressed.decode("utf-8"))
+    assert isinstance(parsed, list)
+    assert parsed[0]["event_id"] == "evt-1"
+    # Round-trips back through proto3-JSON parsing too.
+    reconstructed = Parse(json.dumps(parsed[0]), tlp_pb2.Event())
+    assert reconstructed.event_id == "evt-1"
+
+
+def test_http_transport_raises_transient_on_5xx():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, text="unavailable")
+
+    transport = HttpTransport(_Config(), transport=_mock_transport(handler))
+    with pytest.raises(TransientTransportError):
+        transport.send([_event(1)])
+
+
+def test_http_transport_raises_permanent_on_4xx():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": "TLP-4001", "message": "bad"}})
+
+    transport = HttpTransport(_Config(), transport=_mock_transport(handler))
+    with pytest.raises(PermanentTransportError):
+        transport.send([_event(1)])
+
+
+def test_http_with_spool_fallback_spools_on_permanent_error(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": {"code": "TLP-4001", "message": "bad"}})
+
+    http = HttpTransport(_Config(), transport=_mock_transport(handler))
+    spool = FileTransport(spool_dir=tmp_path)
+    fallback = HttpWithSpoolFallback(http, spool=spool)
+
+    fallback.send([_event(1)])  # must not raise
+
+    files = list(tmp_path.glob("*.jsonl"))
+    assert len(files) == 1
+    lines = files[0].read_text().strip().splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["event_id"] == "evt-1"
+
+
+def test_http_with_spool_fallback_passes_through_on_success():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"accepted": 1, "rejected": []})
+
+    http = HttpTransport(_Config(), transport=_mock_transport(handler))
+    fallback = HttpWithSpoolFallback(http, spool=FileTransport())
+
+    fallback.send([_event(1)])  # must not raise, and must not spool
