@@ -17,3 +17,6 @@ golden:
 
 golden-check:
 	uv run python scripts/golden.py --check
+
+ui-core-test:
+	node --experimental-strip-types --test ui/src/lib/__tests__/*.test.ts
