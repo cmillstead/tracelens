@@ -1,0 +1,34 @@
+[project]
+name = "tracelens-workspace"
+version = "0.1.0"
+requires-python = ">=3.11"
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+tracelens-core = { workspace = true }
+tracelens-sdk = { workspace = true }
+tracelens-sandbox = { workspace = true }
+
+[dependency-groups]
+dev = [
+  "pytest>=8", "pytest-asyncio>=0.24", "hypothesis>=6.100",
+  "ruff>=0.6", "grpcio-tools>=1.62",
+]
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["**/generated/**"]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["packages"]
+markers = [
+  "verify_gate: replay verification gate tests (NEVER waive; see CLAUDE.md rule 7)",
+  "acceptance: spec acceptance criteria tests",
+]

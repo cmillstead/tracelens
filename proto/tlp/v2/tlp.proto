@@ -1,0 +1,599 @@
+// TLP/2 — TraceLens Protocol v2 ("AXP — AI Execution Protocol")
+// SOURCE OF TRUTH for the Core Execution Event Model.
+// Normative reference: docs/spec/SPEC_2_EVENT_MODEL.md (§5–8).
+//
+// Evolution rules (binding, see CLAUDE.md rule 13):
+//   - Additive changes only. Never renumber or reuse field numbers.
+//   - Deprecated fields become `reserved`.
+//   - New execution paradigms get a NEW boundary class / body message,
+//     never envelope changes (schema-council rule, SPEC_8 R7).
+//   - Reserved future boundary classes: "stream:", "actuate:".
+
+syntax = "proto3";
+
+package tlp.v2;
+
+import "google/protobuf/timestamp.proto";
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Determinism {
+  DETERMINISM_UNSPECIFIED = 0; // treated as NONDETERMINISTIC (fail-safe)
+  DETERMINISTIC = 1;
+  SEEDED = 2;
+  NONDETERMINISTIC = 3;
+}
+
+enum Effect {
+  EFFECT_UNSPECIFIED = 0; // treated as EXTERNAL (fail-safe)
+  PURE = 1;
+  READ = 2;
+  WRITE = 3;
+  EXTERNAL = 4;
+}
+
+enum Phase {
+  POINT = 0;
+  START = 1;
+  END = 2;
+}
+
+enum CaptureMode {
+  OBSERVE = 0; // viewable, not replayable; score = 0
+  RECORD = 1;  // full fidelity
+}
+
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  SUCCESS = 1;
+  ERROR = 2;
+  TIMEOUT = 3;
+  CANCELLED = 4;
+  RATE_LIMITED = 5;
+  CONTENT_FILTERED = 6;
+  EMPTY = 7; // e.g. retrieval returned nothing
+}
+
+// ---------------------------------------------------------------------------
+// Envelope
+// ---------------------------------------------------------------------------
+
+message Event {
+  string event_id = 1;                 // ULID; dedupe key
+  string trace_id = 2;                 // ULID; the "process"
+  string span_id = 3;                  // ULID; START/END pairs share it
+  optional string parent_span_id = 4;  // null only for the root span
+  string actor_id = 5;                 // concurrent branch: "main", "task:planner-3"
+  string project_id = 6;               // ^[a-z0-9][a-z0-9-_]{0,63}$
+  optional string session_id = 17;     // groups related traces; <=128 chars
+
+  google.protobuf.Timestamp wall_time = 7; // display only; NEVER ordering
+  uint64 lamport = 8;                  // authoritative order
+  uint64 seq = 9;                      // per-actor monotonic tiebreaker
+
+  Phase phase = 10;
+  Determinism determinism = 11;
+  Effect effect = 12;
+  CaptureMode capture_mode = 13;
+
+  map<string, AttrValue> attributes = 14; // <=64 keys; key <=128; string <=4096
+  Sdk sdk = 15;
+  ReplayInfo replay = 16;
+
+  oneof body {
+    WorkflowStart workflow_start = 20;
+    WorkflowEnd workflow_end = 21;
+    ModelRequest model_request = 22;
+    ModelResponse model_response = 23;
+    ToolStart tool_start = 24;
+    ToolEnd tool_end = 25;
+    RetrievalStart retrieval_start = 26;
+    RetrievalEnd retrieval_end = 27;
+    MemoryOp memory_op = 28;
+    StateChange state_change = 29;
+    CacheOp cache_op = 30;
+    RouterDecision router = 31;
+    Validation validation = 32;
+    ClockRead clock_read = 33;
+    RandomDraw random_draw = 34;
+    UuidGen uuid_gen = 35;
+    EnvRead env_read = 36;
+    ExternalInputAwait input_await = 37;
+    ExternalInput input = 38;
+    StepStart step_start = 39;
+    StepEnd step_end = 40;
+    ErrorRaised error = 41;
+    Log log = 42;
+    SyncPoint sync = 43;
+    CheckpointRef checkpoint = 44;
+    RegisterBoundary register_boundary = 45;
+  }
+}
+
+message AttrValue {
+  oneof kind {
+    string s = 1;
+    double n = 2;
+    bool b = 3;
+  }
+}
+
+message Sdk {
+  string lang = 1;    // "python" | "typescript"
+  string version = 2;
+  string adapter = 3; // e.g. "langgraph/0.2"
+}
+
+message ReplayInfo {
+  optional string replay_of = 1;     // original trace_id when this trace is a replay
+  optional string source_span = 2;   // original span_id this event corresponds to
+  bool served_from_ledger = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Values, CAS, provenance (SPEC_2 §7.3–7.4)
+// ---------------------------------------------------------------------------
+
+message Value {
+  oneof repr {
+    bytes inline = 1;  // canonical bytes (JCS for JSON), <4 KiB
+    BlobRef blob = 2;  // CAS reference, >=4 KiB
+  }
+  string media_type = 3;         // application/json, text/plain, image/png,
+                                 // application/x-embedding-f32, ...
+  bytes digest = 4;              // sha256 over canonical bytes; ALWAYS present
+  uint64 size_bytes = 5;
+  repeated DataRef derived_from = 6;
+  repeated Redaction redactions = 7; // deliberate holes, so replay knows
+  bool capture_incomplete = 8;       // value exceeded 128 MiB cap; score deduction
+}
+
+message BlobRef {
+  bytes digest = 1;   // sha256
+  uint64 size_bytes = 2;
+  string preview = 3; // first 1 KiB, lossy, display only
+}
+
+message DataRef {
+  string event_id = 1;
+  string field_path = 2; // JSONPath into that event's captured value
+  string transform = 3;  // identity | template:<hash> | slice | json-path | tostring | unknown
+}
+
+message Redaction {
+  string json_path = 1;
+  string detector = 2; // email | phone | ssn | card | custom:<name>
+}
+
+// ---------------------------------------------------------------------------
+// Boundary core (SPEC_2 §7.2)
+// ---------------------------------------------------------------------------
+
+message BoundaryCall {
+  string boundary_id = 1;      // "<class>:<namespace>.<name>"
+  uint32 invocation_index = 2; // nth START of this boundary in the trace; ledger key
+  Value input = 3;             // complete canonical input
+}
+
+message BoundaryResult {
+  Value output = 1;
+  Status status = 2;
+  ErrorDetail error = 3;
+  Metrics metrics = 4;
+}
+
+message ErrorDetail {
+  string type = 1;       // e.g. "RateLimitError"
+  string message = 2;
+  bool retryable = 3;
+  int32 http_status = 4;
+  string stacktrace = 5; // <=64 KiB
+  bool handled = 6;
+}
+
+message Metrics {
+  double duration_ms = 1;
+  double cost_usd = 2;
+  uint32 tokens_in = 3;
+  uint32 tokens_out = 4;
+  uint32 tokens_cached = 5;
+  double ttft_ms = 6;
+  uint32 retry_index = 7;
+}
+
+message RegisterBoundary {
+  string boundary_id = 1;
+  Determinism determinism = 2;
+  Effect effect = 3;
+  bytes schema_hash = 4;          // sha256 of the boundary's I/O schema, if any
+  map<string, string> capabilities = 5; // reserved extension point
+}
+
+// ---------------------------------------------------------------------------
+// Workflow lifecycle
+// ---------------------------------------------------------------------------
+
+message WorkflowStart {
+  BoundaryCall call = 1;            // boundary_id = "workflow:<name>"; input = initial input
+  string workflow_name = 2;
+  repeated string tags = 3;
+  string env = 4;                   // dev | staging | prod | custom
+  string start_checkpoint_id = 5;   // REQUIRED in record mode (score −40 if absent)
+  string env_manifest_digest = 6;   // CAS ref of EnvManifest
+  string framework = 7;             // "langgraph", "crewai", ... informational
+  string framework_version = 8;
+}
+
+message WorkflowEnd {
+  BoundaryResult result = 1;        // output = final output
+  ReplayabilityManifest replayability = 2;
+  string final_checkpoint_id = 3;
+}
+
+message ReplayabilityManifest {
+  uint32 score = 1;                 // 0..100
+  string band = 2;                  // "sound" | "partial" | "experiment-only" | "observe"
+  repeated Deduction deductions = 3;
+  uint32 boundary_coverage_pct = 4;
+}
+
+message Deduction {
+  string code = 1;    // e.g. "NO_START_CHECKPOINT"
+  int32 points = 2;   // negative
+  string detail = 3;  // human-readable, may include file:line for socket audit
+}
+
+// ---------------------------------------------------------------------------
+// Model boundary
+// ---------------------------------------------------------------------------
+
+message SamplingParams {
+  optional double temperature = 1;
+  optional uint32 max_tokens = 2;
+  optional double top_p = 3;
+  optional double top_k = 4;
+  repeated string stop = 5;
+  optional double frequency_penalty = 6;
+  optional double presence_penalty = 7;
+  string tool_choice = 8; // auto | none | required | tool:<name>
+  map<string, string> provider_flags = 9; // beta headers, safety settings, ...
+}
+
+message ToolSchemaRef {
+  string name = 1;
+  Value schema = 2; // full JSON-schema at call time
+}
+
+message ToolCallRequest {
+  string tool_call_id = 1;
+  string name = 2;
+  Value arguments = 3;
+}
+
+message ModelRequest {
+  BoundaryCall call = 1;  // call.input = canonical full request (incl. message array)
+  string provider = 2;    // anthropic | openai | google | meta | mistral | ollama | vllm | azure | bedrock | other
+  string model_alias = 3; // as requested, e.g. "gpt-4o"
+  SamplingParams params = 4; // fully resolved incl. client-library defaults
+  repeated ToolSchemaRef tools_offered = 5;
+  optional int64 seed = 6;
+  Value response_format = 7; // text | json | schema (as Value)
+  bool stream = 8;
+}
+
+message ModelResponse {
+  BoundaryResult result = 1;   // output = content blocks, canonical
+  string model_snapshot = 2;   // RESOLVED, e.g. "gpt-4o-2024-08-06"
+  string finish_reason = 3;    // stop | length | tool_use | content_filter | error
+  repeated ToolCallRequest tool_calls = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Tool boundary
+// ---------------------------------------------------------------------------
+
+message ToolStart {
+  BoundaryCall call = 1;       // call.input = arguments
+  string tool_name = 2;
+  string tool_call_id = 3;     // links to requesting ModelResponse.tool_calls
+  string kind = 4;             // function | mcp | http | code_interpreter | other
+  bytes schema_hash = 5;
+  McpInfo mcp = 6;
+}
+
+message McpInfo {
+  string server = 1;
+  string transport = 2; // stdio | http
+}
+
+message ToolEnd {
+  BoundaryResult result = 1;
+}
+
+// ---------------------------------------------------------------------------
+// Retrieval boundary
+// ---------------------------------------------------------------------------
+
+message IndexPin {
+  string index = 1;
+  string version = 2;
+  bytes content_hash = 3; // optional
+}
+
+message RetrievalStart {
+  BoundaryCall call = 1;     // call.input = query descriptor (canonical)
+  IndexPin index = 2;
+  uint32 top_k = 3;
+  Value filters = 4;
+  string embedding_model = 5;
+  Value query_embedding = 6; // application/x-embedding-f32
+}
+
+message Rerank {
+  string model = 1;
+  uint32 kept = 2;
+  uint32 dropped = 3;
+}
+
+message Candidate {
+  string doc_id = 1;
+  Value content = 2;
+  double score = 3;
+  double rerank_score = 4;
+  Value metadata = 5;
+  string source_uri = 6;
+}
+
+message RetrievalEnd {
+  BoundaryResult result = 1;
+  repeated Candidate candidates = 2; // PRE-filter; RCA and replay both need this
+  double threshold = 3;
+  uint32 post_filter_count = 4;
+  Rerank rerank = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Memory / state / cache boundaries
+// ---------------------------------------------------------------------------
+
+message MemoryOp {
+  BoundaryCall call = 1;
+  enum Op {
+    READ = 0;
+    WRITE = 1;
+    DELETE = 2;
+    SCAN = 3;
+  }
+  Op op = 2;
+  repeated string keys = 3;
+  BoundaryResult result = 4; // output = value(s) read or written
+  bool hit = 5;
+  string store_etag = 6;     // store version if available
+  string kind = 7;           // kv | vector | episodic | summary
+}
+
+message StateChange {
+  BoundaryCall call = 1;
+  string scope = 2;          // workflow | agent | node name
+  string path = 3;           // JSONPath
+  Value old = 4;
+  Value new = 5;
+  Value json_patch = 6;      // RFC 6902 array, optional for large states
+}
+
+message CacheOp {
+  BoundaryCall call = 1;     // call.input = canonical key material
+  bool hit = 2;
+  string namespace = 3;
+  Value value = 4;           // on hit
+  double saved_cost_usd = 5;
+  double saved_ms = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Router / validation boundaries
+// ---------------------------------------------------------------------------
+
+message Alternative {
+  string option = 1;
+  double score = 2;
+}
+
+message RouterDecision {
+  BoundaryCall call = 1;     // call.input = what was routed
+  string router_name = 2;
+  string strategy = 3;       // llm | semantic | rule | random | round_robin
+  string chosen = 4;
+  double chosen_score = 5;
+  repeated Alternative alternatives = 6;
+  double threshold = 7;
+  string reason = 8;         // router's own explanation if any
+}
+
+message ValidationFailure {
+  string path = 1;   // e.g. "$.items[2].price"
+  string rule = 2;   // e.g. "type"
+  string message = 3;
+}
+
+message Validation {
+  BoundaryCall call = 1;         // call.input = target value ref
+  string validator = 2;          // json_schema | regex | llm_judge | guardrails | custom:<name>
+  string validator_version = 3;
+  bytes rules_hash = 4;
+  string target_span_id = 5;     // span whose output was validated
+  bool passed = 6;
+  repeated ValidationFailure failures = 7;
+  uint32 attempt = 8;
+  string action_taken = 9;       // retry | fallback | abort | pass_through | repair
+}
+
+// ---------------------------------------------------------------------------
+// Nondeterminism capture (SPEC_2 §7.5; Gap 1)
+// ---------------------------------------------------------------------------
+
+message ClockRead {
+  BoundaryCall call = 1; // boundary_id = "clock:system"
+  google.protobuf.Timestamp value = 2;
+}
+
+message RandomDraw {
+  BoundaryCall call = 1; // boundary_id = "rng:<name>"
+  string distribution = 2;
+  Value params = 3;
+  Value drawn = 4;
+  Value seed_state = 5;  // if SEEDED
+}
+
+message UuidGen {
+  BoundaryCall call = 1;
+  string value = 2;
+}
+
+message EnvRead {
+  BoundaryCall call = 1; // boundary_id = "env:<source>"
+  repeated string names = 2;
+  Value values = 3;      // redaction-aware
+}
+
+message ExternalInputAwait {
+  BoundaryCall call = 1;     // boundary_id = "input:<kind>"
+  Value descriptor = 2;      // approval request + options, webhook route, queue name
+  string requested_of = 3;   // user id / role, if human
+}
+
+message ExternalInput {
+  BoundaryCall call = 1;
+  Value payload = 2;
+  string source = 3;         // decided_by / webhook origin / queue
+  string comment = 4;
+}
+
+// ---------------------------------------------------------------------------
+// User-defined spans, errors, logs, concurrency
+// ---------------------------------------------------------------------------
+
+message StepStart {
+  BoundaryCall call = 1; // boundary_id = "step:<label>"
+}
+
+message StepEnd {
+  BoundaryResult result = 1;
+}
+
+message ErrorRaised {
+  ErrorDetail error = 1;
+  string source_span_id = 2;
+}
+
+message Log {
+  string level = 1; // debug | info | warn | error
+  string message = 2;
+  Value data = 3;
+}
+
+message SyncPoint {
+  repeated string happens_before = 1; // event_ids this point synchronizes after
+}
+
+// ---------------------------------------------------------------------------
+// Checkpoints & environment (SPEC_2 §7.6)
+// ---------------------------------------------------------------------------
+
+message CheckpointRef {
+  string checkpoint_id = 1;
+  Checkpoint.Kind kind = 2;
+  bytes cas_digest = 3; // full Checkpoint stored in CAS
+}
+
+message Checkpoint {
+  string checkpoint_id = 1;
+  enum Kind {
+    WORKFLOW_START = 0;
+    PERIODIC = 1;
+    PRE_SPAN = 2;
+    FINAL = 3;
+  }
+  Kind kind = 2;
+  map<string, Value> state = 3;            // FULL state per named scope, not diffs
+  map<string, MemorySnapshot> memory = 4;  // store name -> snapshot
+  EnvManifest env = 5;                     // WORKFLOW_START only
+}
+
+message MemorySnapshot {
+  oneof kind {
+    Value full_dump = 1;
+    CofrEntries cofr = 2;      // copy-on-first-read (default strategy, [DECISION])
+    ExternalRef external = 3;  // store supports its own snapshots
+  }
+}
+
+message CofrEntries {
+  map<string, Value> entries = 1; // key -> value at first read, pre-any-workflow-write
+}
+
+message ExternalRef {
+  string store_version = 1; // etag / snapshot id
+}
+
+message GitInfo {
+  string commit = 1;
+  bool dirty = 2;
+  string remote = 3;
+  string branch = 4;
+}
+
+message RuntimeInfo {
+  string os = 1;
+  string arch = 2;
+  string runtime_version = 3; // python/node version
+}
+
+message ModelPin {
+  string alias = 1;
+  string snapshot_id = 2;
+  string provider = 3;
+}
+
+message PromptPin {
+  string template_id = 1;
+  bytes hash = 2;
+}
+
+message ToolPin {
+  string boundary_id = 1;
+  bytes schema_hash = 2;
+}
+
+message EnvManifest {
+  GitInfo git = 1;
+  RuntimeInfo runtime = 2;
+  map<string, string> packages = 3; // resolved versions
+  map<string, string> env_vars = 4; // allowlist-captured; values may be "<redacted>"
+  repeated ModelPin model_pins = 5;
+  repeated IndexPin index_pins = 6;
+  repeated PromptPin prompt_pins = 7;
+  repeated ToolPin tool_pins = 8;
+  repeated string secret_names = 9; // names ONLY, never values
+}
+
+// ---------------------------------------------------------------------------
+// Bundle manifest (ESB, SPEC_5 §15) — serialized into manifest.json (proto3 JSON)
+// ---------------------------------------------------------------------------
+
+message BundleManifest {
+  string bundle_version = 1; // "1"
+  string trace_id = 2;
+  google.protobuf.Timestamp created_at = 3;
+  string source_org = 4;
+  string source_project = 5;
+  string source_env = 6;
+  ReplayabilityManifest replayability = 7;
+  string redaction_policy_applied = 8; // none | standard | strict
+  map<string, bytes> content_index = 9; // member path -> sha256
+  bytes signature = 10;                 // ed25519 over canonical manifest-without-signature
+  bytes signer_public_key = 11;
+  optional google.protobuf.Timestamp expires_at = 12;
+}

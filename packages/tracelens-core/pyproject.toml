@@ -1,0 +1,12 @@
+[project]
+name = "tracelens-core"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["rfc8785>=0.1.4", "python-ulid>=2.7", "protobuf>=5.27"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tracelens_core"]

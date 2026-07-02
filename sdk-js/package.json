@@ -1,0 +1,6 @@
+{
+  "name": "tracelens-js",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "description": "TypeScript SDK workspace (S3.4). See docs/spec/SPEC_3_CAPTURE.md §10."
+}

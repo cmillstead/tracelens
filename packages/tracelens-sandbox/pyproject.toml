@@ -1,0 +1,12 @@
+[project]
+name = "tracelens-sandbox"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["tracelens-core", "tracelens-sdk", "zstandard>=0.22", "pynacl>=1.5"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tracelens_sandbox"]

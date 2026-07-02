@@ -1,0 +1,33 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - name: Sync workspace
+        run: uv sync --all-packages --dev
+      - name: Lint
+        run: |
+          uv run ruff check packages scripts
+          uv run ruff format --check packages scripts
+      - name: Codegen drift check (CLAUDE.md rule 13)
+        run: uv run python scripts/codegen.py --check
+      - name: Tests
+        run: uv run pytest -q
+
+  # THE VERIFICATION GATE — never waived (CLAUDE.md rule 7 / SPEC_5 §16.5).
+  # Skipped-by-absence until golden bundles exist (S1.6); the job itself must
+  # never be removed or conditioned away.
+  verify-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+      - run: uv sync --all-packages --dev
+      - name: Replay verification on golden bundles
+        run: uv run pytest -q -m verify_gate -rs
