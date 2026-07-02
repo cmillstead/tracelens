@@ -28,6 +28,16 @@ class TraceStore(Protocol):
         """Summary + all events ordered by (lamport, actor_id, seq) — never wall time."""
         ...
 
+    async def upsert_trace_summary(self, summary: TraceSummary) -> None:
+        """Upserts a derived TraceSummary (score/band/deductions included) —
+        the ONLY write path for finalization output (CLAUDE.md rule 4: never
+        written into events)."""
+        ...
+
+    async def get_annotations(self, project: str, trace_id: str) -> str | None:
+        """Raw annotations column for a trace, or None if no summary row exists yet."""
+        ...
+
     async def get_events(
         self, project: str, trace_id: str, types: list[str] | None = None
     ) -> list[Event]: ...

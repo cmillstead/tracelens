@@ -3,7 +3,12 @@
 Pipeline: batch-level validation FIRST (size/count caps) -> per-event decode
 + validation (one bad event never sinks the batch) -> enrichment
 (received_at stamp; cost_usd for paired model_response events, v1 scope) ->
-store.insert_events() for the accepted events.
+store.insert_events() for the accepted events -> WS live-tail publish (every
+accepted event) -> synchronous finalization (tracelens_server.finalize) for
+any trace whose batch carried a workflow_end event, per SPEC_4 §12's
+"Finalization job: on workflow END or idle timeout" (the idle-timeout half of
+that job is a separate background sweeper started in app.py's lifespan, not
+part of this request path).
 
 Response: `207 Multi-Status {"accepted": N, "rejected": [{"index", "error"}]}`
 whenever at least one event was rejected; a clean all-good batch returns
@@ -18,6 +23,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from tracelens_server.finalize import finalize_trace, summary_to_public_dict
 from tracelens_server.ingest.decode import (
     DecodeError,
     decode_json_batch,
@@ -114,6 +120,30 @@ async def post_events(request: Request) -> JSONResponse:
     store = request.app.state.store
     await store.insert_events(enriched)
 
+    # --- WS live tail: publish every accepted event, then finalize+publish
+    # any trace whose batch included a workflow_end (SPEC_4 §12 "Finalization
+    # job: on workflow END or idle timeout"). ---
+    pubsub = getattr(request.app.state, "pubsub", None)
+    if pubsub is not None:
+        for event in events:
+            pubsub.publish_event(event.project_id, _event_to_json(event))
+
+    finalize_project_traces: dict[str, set[str]] = {}
+    for event in events:
+        if event.WhichOneof("body") == "workflow_end":
+            finalize_project_traces.setdefault(event.project_id, set()).add(event.trace_id)
+    for project_id, trace_ids in finalize_project_traces.items():
+        for trace_id in trace_ids:
+            summary = await finalize_trace(store, project_id, trace_id)
+            if pubsub is not None:
+                pubsub.publish_finalized(project_id, summary_to_public_dict(summary.__dict__))
+
     response_body = {"accepted": len(enriched), "rejected": rejected}
     status_code = 207 if rejected else 200
     return JSONResponse(status_code=status_code, content=response_body)
+
+
+def _event_to_json(event) -> dict:
+    from google.protobuf.json_format import MessageToDict
+
+    return MessageToDict(event, preserving_proto_field_name=True)

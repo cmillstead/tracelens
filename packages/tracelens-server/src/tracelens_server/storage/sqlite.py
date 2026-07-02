@@ -71,6 +71,40 @@ _INSERT_SQL = (
 # 3 is non-negotiable: wall_time NEVER participates in ordering.
 _ORDER_BY_CANONICAL = "ORDER BY lamport ASC, actor_id ASC, seq ASC"
 
+# `traces` summary table columns, in DDL order (SPEC_4 §13.2). Used by
+# `upsert_trace_summary` (finalize.py's write path).
+_TRACE_SUMMARY_COLUMNS = [
+    "trace_id",
+    "project_id",
+    "workflow_name",
+    "status",
+    "started_at",
+    "finished_at",
+    "duration_ms",
+    "cost_usd",
+    "tokens_in",
+    "tokens_out",
+    "model_set",
+    "error_count",
+    "event_count",
+    "tags",
+    "env",
+    "session_id",
+    "replay_of",
+    "capture_mode",
+    "score",
+    "band",
+    "deductions",
+    "annotations",
+]
+
+_UPSERT_TRACE_SQL = (
+    f"INSERT INTO traces ({', '.join(_TRACE_SUMMARY_COLUMNS)}) "
+    f"VALUES ({', '.join('?' for _ in _TRACE_SUMMARY_COLUMNS)}) "
+    "ON CONFLICT(trace_id) DO UPDATE SET "
+    + ", ".join(f"{col} = excluded.{col}" for col in _TRACE_SUMMARY_COLUMNS if col != "trace_id")
+)
+
 
 async def connect(db_path: str) -> aiosqlite.Connection:
     """Opens a connection, sets WAL/synchronous pragmas, and runs migrations."""
@@ -139,6 +173,30 @@ class SQLiteTraceStore:
             summary = _synthesize_summary(project, trace_id, events)
 
         return {"summary": summary, "events": events}
+
+    async def upsert_trace_summary(self, summary: Any) -> None:
+        """Upserts a `TraceSummaryRow` (tracelens_server.finalize) into the
+        `traces` table. Spec: SPEC_4 §13.2 DDL; CLAUDE.md rule 4 (this is the
+        ONLY write path for derived score/band/deduction data -- it never
+        touches the `events` table). Idempotent by construction: an upsert
+        keyed on the `trace_id` primary key, so re-finalizing a trace (rule 4:
+        "recomputable") simply overwrites the row with fresh values -- this is
+        what makes finalization idempotent and late-event-safe."""
+        params = tuple(getattr(summary, col) for col in _TRACE_SUMMARY_COLUMNS)
+        await self._conn.execute(_UPSERT_TRACE_SQL, params)
+        await self._conn.commit()
+
+    async def get_annotations(self, project: str, trace_id: str) -> str | None:
+        """Returns the raw `annotations` column value (opaque JSON string) for
+        a trace, or None if the trace has no summary row yet. Used by
+        `finalize_trace` so re-finalization never clobbers human-authored
+        annotations (a field fact-extraction has no opinion about)."""
+        cursor = await self._conn.execute(
+            "SELECT annotations FROM traces WHERE project_id = ? AND trace_id = ?",
+            (project, trace_id),
+        )
+        row = await cursor.fetchone()
+        return row["annotations"] if row is not None else None
 
     async def get_events(
         self, project: str, trace_id: str, types: list[str] | None = None

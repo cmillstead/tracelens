@@ -111,9 +111,13 @@ def extract_row(event: tlp_pb2.Event, received_at: str, cost_usd_override: float
 
     attributes_json = None
     if event.attributes:
-        attributes_json = MessageToDict(
-            event, preserving_proto_field_name=True, including_default_value_fields=False
-        ).get("attributes")
+        # `including_default_value_fields` was protobuf's old kwarg name for
+        # "print zero-value fields too"; newer protobuf (this repo's pinned
+        # version) renamed it to `always_print_fields_with_no_presence`. We
+        # want the DEFAULT (False) behavior either way -- don't print
+        # zero-value fields -- so simply omitting the kwarg is correct and
+        # avoids depending on either name across protobuf versions.
+        attributes_json = MessageToDict(event, preserving_proto_field_name=True).get("attributes")
 
     sdk_json = None
     if event.HasField("sdk") and (event.sdk.lang or event.sdk.version or event.sdk.adapter):

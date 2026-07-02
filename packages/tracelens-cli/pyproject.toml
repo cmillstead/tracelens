@@ -4,6 +4,9 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = ["tracelens-sdk", "typer>=0.12", "rich>=13.7"]
 
+[project.scripts]
+tracelens = "tracelens_cli:app"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

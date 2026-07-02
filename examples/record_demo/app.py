@@ -56,11 +56,30 @@ def _init_record_mode(out_dir: Path) -> None:
         old_client.shutdown()
 
 
-def main(out_dir: Path | None = None) -> str:
-    """Runs the demo workflow end-to-end. Returns the emitted trace_id."""
+def main(out_dir: Path | None = None, *, endpoint: str | None = None) -> str:
+    """Runs the demo workflow end-to-end. Returns the emitted trace_id.
+
+    `endpoint`: S1.4 addition (additive, does not change the S1.3 default
+    behavior tested by `check.py`). When given, the demo initializes a REAL
+    `transport="http"` client pointed at `endpoint` instead of the file-spool
+    seam `_init_record_mode` uses -- this is exactly what the S1.4 server e2e
+    test (packages/tracelens-server/tests/test_server_e2e.py) needs: run this
+    same demo workflow's primitives against a real running server over real
+    network I/O. When `endpoint` is None (the default), behavior is
+    UNCHANGED from S1.3: events land in `out_dir`'s JSONL spool files.
+    """
     out_dir = out_dir if out_dir is not None else OUT_DIR
 
-    _init_record_mode(out_dir)
+    if endpoint is not None:
+        tracelens.init(
+            project="record-demo",
+            mode="record",
+            transport="http",
+            endpoint=endpoint,
+            flush_interval_s=0.05,
+        )
+    else:
+        _init_record_mode(out_dir)
 
     # 3. Register a state scope BEFORE entering the workflow (see module
     # docstring: WORKFLOW_START's checkpoint is built at workflow() ENTRY).
