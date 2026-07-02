@@ -18,6 +18,7 @@ init()) degrades to a warn-once no-op; it must never raise into the host app.
 from __future__ import annotations
 
 import functools
+import importlib
 import logging
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -28,13 +29,14 @@ from google.protobuf.json_format import MessageToDict
 from tracelens_core import canonical
 from tracelens_core.generated.tlp.v2 import tlp_pb2
 
-from tracelens import checkpoints, context
+from tracelens import audit, checkpoints, context, record, retro
 from tracelens.client import Client
 from tracelens.config import Config
 from tracelens.config import resolve as resolve_config
 from tracelens.events import make_event
 
 __version__ = "0.1.0"
+
 
 logger = logging.getLogger("tracelens")
 
@@ -90,11 +92,21 @@ def init(**config: object) -> None:
     if old_client is not None:
         old_client.shutdown()
 
+    # S1.3 part c context-scoped patches (SPEC_3 §9.3): installed at the end
+    # of init() (after _client/_config are set, so the patched functions see
+    # an active client immediately if they fire). Idempotent; see record.py's
+    # module docstring for why these are GLOBAL patches with CONTEXT-SCOPED
+    # effect.
+    record.install_patches(resolved)
+
 
 def shutdown() -> None:
     """Flush and stop the background flusher thread. Safe to call when
     uninitialized (no-op)."""
     global _client, _config
+    # S1.3 part c: remove context-scoped patches BEFORE clearing _client/_config
+    # (mirrors init()'s "install after state is set" ordering).
+    record.remove_patches()
     with _STATE_LOCK:
         client = _client
         _client = None
@@ -187,6 +199,27 @@ def _emit_body(
     except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
         _warn_once_generic("event construction failed; event dropped")
         return None
+
+    # S1.3 part c provenance indexing (SPEC_2 §7.4): record.py cannot know its
+    # own event_id/field_path at Value-build time, so we index `call.input`
+    # and `result.output` here, right after make_event() mints the event_id.
+    # See record.py's module docstring for the full mechanism; this call
+    # never raises.
+    record._on_event_built(event)
+
+    # S1.3 part c retroactive record (SPEC_3 §9.4): while a trace is buffering
+    # (config.mode == "observe" with record_triggers active), route every
+    # event EXCEPT workflow_start/workflow_end into the in-memory retro
+    # buffer instead of the live Client queue — those two always ship live at
+    # OBSERVE fidelity immediately (see `workflow()`'s wiring for why).
+    if (
+        body_case not in ("workflow_start", "workflow_end")
+        and event.trace_id
+        and retro.is_buffering(event.trace_id)
+    ):
+        retro.buffer_event(event.trace_id, event)
+        return event
+
     client.emit(event)
     return event
 
@@ -245,7 +278,21 @@ def _build_value_sync(payload: object, *, capture_content: bool) -> tlp_pb2.Valu
         value.redactions.append(tlp_pb2.Redaction(json_path="$", detector="capture_content=false"))
         return value
 
-    return build_value_sync(payload, "application/json")
+    value = build_value_sync(payload, "application/json")
+
+    # S1.3 part c provenance (SPEC_2 §7.4): a TrackedStr (returned by
+    # `tracelens.prompt(...)`) carries pre-computed DataRefs pointing at the
+    # events that captured its template variables' values. This check is
+    # deliberately TOP-LEVEL only — a TrackedStr nested inside a dict/list
+    # payload (e.g. `step(input={"a": prompt_result})`) is NOT detected; see
+    # `record.py`'s module docstring for the full mechanism and this known
+    # limitation. Done AFTER computing digest/inline/blob so the Value's own
+    # identity (a TrackedStr IS-A str, canonicalizes identically) is
+    # unaffected by carrying provenance.
+    if isinstance(payload, record.TrackedStr):
+        value.derived_from.extend(payload.derived_from)
+
+    return value
 
 
 # ---------------------------------------------------------------------------
@@ -311,6 +358,15 @@ def workflow(
     cfg = _config
     capture_content = cfg.capture_content if cfg is not None else True
 
+    # S1.3 part c retroactive record (SPEC_3 §9.4): register this trace as
+    # buffering BEFORE any events emit, only if the ambient config calls for
+    # it (mode="observe" + record_triggers). `_emit_body` checks
+    # `retro.is_buffering(trace_id)` on every call after this point.
+    trace_id = trace_ctx.trace_id
+    retro_buffering = cfg is not None and retro.should_buffer(cfg) and trace_id is not None
+    if retro_buffering:
+        retro.start_trace(trace_id, cfg)  # type: ignore[arg-type]
+
     checkpoint_id = ""
     if _is_active():
         try:
@@ -362,6 +418,28 @@ def workflow(
         )
         if error_detail is not None:
             result.error.CopyFrom(error_detail)
+
+        # S1.3 part c retroactive record finalization (SPEC_3 §9.4): decide
+        # BEFORE workflow_end ships (workflow_end itself always ships live at
+        # OBSERVE fidelity — `_emit_body`'s retro routing explicitly excludes
+        # workflow_start/workflow_end). On flush-True, fix up every buffered
+        # event's capture_mode to RECORD (they were built while ambient
+        # config.mode was "observe", hence currently tagged OBSERVE) and hand
+        # each to the Client's normal queue path. On flush-False, discard
+        # silently — the workflow_start/workflow_end events already shipped
+        # live at OBSERVE fidelity, serving as the "observe-fidelity summary
+        # events" with no separate synthesis needed.
+        if retro_buffering and trace_id is not None:
+            should_flush = retro.end_trace(trace_id, failed=(status == "failure"), config=cfg)
+            if should_flush:
+                for buffered_event in retro.take_buffered(trace_id):
+                    buffered_event.capture_mode = tlp_pb2.RECORD
+                    client = _client
+                    if client is not None:
+                        client.emit(buffered_event)
+            else:
+                retro.discard(trace_id)
+
         _emit_body(
             "workflow_end",
             tlp_pb2.WorkflowEnd(result=result),
@@ -497,6 +575,13 @@ def step(
     span_token = context.push_span()
     handle = StepHandle()
 
+    # S1.3 part c socket audit (SPEC_3 §9.3): mark this span's body as an
+    # "attributable instrumented boundary" so any socket.connect() inside it
+    # is not flagged as uninstrumented. `step()` is the one call site the
+    # milestone names explicitly; individual typed helpers don't do real I/O
+    # in this codebase yet (adapters land in S1.6), so they aren't wired here.
+    audit.boundary_enter()
+
     cfg = _config
     capture_content = cfg.capture_content if cfg is not None else True
     trace_id = context.get_context().trace_id
@@ -551,6 +636,7 @@ def step(
             effect=resolved_effect,
             attributes=dict(handle._metrics) if handle._metrics else None,
         )
+        audit.boundary_exit()
         context.pop_span(span_token)
 
 
@@ -909,53 +995,145 @@ def copy_context() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# S1.3 part c stubs (record-mode primitives) — DO NOT implement here.
+# S1.3 part c: record-mode primitives (delegate to record.py/retro.py/audit.py)
 # ---------------------------------------------------------------------------
 
 
-def prompt(template: str, **variables: object) -> str:
-    """Renders AND records per-variable provenance refs (SPEC_2 §7.4). The reason
-    edit propagation is sound instead of string-matching. Do not ship a render-only
-    version."""
-    raise NotImplementedError("S1.3 part c")
+def prompt(template: str, **variables: object) -> record.TrackedStr:
+    """Renders AND records per-variable provenance refs (SPEC_2 §7.4). See
+    `tracelens.record`'s module docstring for the full digest-index/hook/
+    TrackedStr mechanism. Delegates entirely to `record.prompt`."""
+    return record.prompt(template, **variables)
 
 
 def state(scope: str, obj: object) -> None:
     """Spec: SPEC_3 §9.1 `tracelens.state(scope, obj)` — register a state
-    scope for checkpointing. Part c wires this into
-    `checkpoints.registered_scopes()`."""
-    raise NotImplementedError("S1.3 part c")
+    scope for checkpointing. Delegates to `record.state`, which
+    `checkpoints.registered_scopes()` reads from directly."""
+    record.state(scope, obj)
 
 
-def wrap_memory(store: object, name: str) -> object:
-    """Spec: SPEC_3 §9.3 COFR wrapper. Part c wires this into
-    `checkpoints.cofr_snapshots()`."""
-    raise NotImplementedError("S1.3 part c")
+def wrap_memory(store: object, name: str) -> record.MemoryProxy:
+    """Spec: SPEC_3 §9.3 COFR wrapper. Delegates to `record.wrap_memory`,
+    which `checkpoints.cofr_snapshots()` reads from directly."""
+    return record.wrap_memory(store, name)
 
 
-def now() -> object:
-    raise NotImplementedError("S1.3 part c")
+def now() -> float:
+    """Spec: SPEC_2 §7.5 `tracelens.now()`. See `record.now`'s docstring:
+    returns the same epoch-seconds float as `time.time()`; emits a
+    `clock_read` event in record mode with an active Client, passthrough
+    (no event) otherwise."""
+    return record.now()
 
 
-def random() -> object:
-    raise NotImplementedError("S1.3 part c")
+def random(distribution: str = "uniform", **params: object) -> float:
+    """Spec: SPEC_2 §7.5 `tracelens.random(distribution=..., **params)`.
+    Delegates to `record.random`."""
+    return record.random(distribution, **params)
 
 
-def uuid4() -> object:
-    raise NotImplementedError("S1.3 part c")
+def uuid4() -> Any:
+    """Spec: SPEC_2 §7.5 `tracelens.uuid4()`. Delegates to `record.uuid4`."""
+    return record.uuid4()
 
 
 def checkpoint(kind: str = "periodic") -> None:
-    raise NotImplementedError("S1.3 part c")
+    """`tracelens.checkpoint(kind="periodic")` (SPEC_3 §9.1): an explicit,
+    on-demand checkpoint (SPEC_2 §7.6 `Checkpoint.Kind`: WORKFLOW_START |
+    PERIODIC | PRE_SPAN | FINAL — `workflow()` already emits WORKFLOW_START
+    automatically, so this call is for the other three kinds). Reuses
+    `checkpoints.build_start_checkpoint()`'s state/COFR/env assembly (the same
+    registered scopes and COFR snapshots apply regardless of checkpoint kind)
+    but overrides `kind` before emitting. No-op (warn-once) when uninitialized;
+    never raises into the host app."""
+    kind_map = {
+        "workflow_start": tlp_pb2.Checkpoint.WORKFLOW_START,
+        "periodic": tlp_pb2.Checkpoint.PERIODIC,
+        "pre_span": tlp_pb2.Checkpoint.PRE_SPAN,
+        "final": tlp_pb2.Checkpoint.FINAL,
+    }
+    kind_enum = kind_map.get(kind.lower())
+    if kind_enum is None:
+        _warn_once_generic(f"tracelens.checkpoint(): unknown kind {kind!r}; not emitted")
+        return
+    if not _is_active():
+        _warn_uninitialized_once("tracelens.checkpoint()")
+        return
+    try:
+        checkpoint_msg = checkpoints.build_start_checkpoint()
+        checkpoint_msg.kind = kind_enum
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        _warn_once_generic("explicit checkpoint assembly failed")
+        return
+    _emit_start_checkpoint(checkpoint_msg)
 
 
 def entrypoint(name: str) -> Callable[[_F], _F]:
-    raise NotImplementedError("S1.3 part c")
+    """`@tracelens.entrypoint("support-triage")` (SPEC_3 §9.1): registers a
+    function as a Play target for the harnessed replay sandbox. S1.3 scope:
+    registration-only (the sandbox/replay runtime that consumes this registry
+    lands later) — records `name -> fn` in a process-level registry and
+    returns the function UNCHANGED (no wrapping), so decorating a function
+    with `@tracelens.entrypoint(...)` never changes its call behavior."""
+
+    def decorator(fn: _F) -> _F:
+        _ENTRYPOINT_REGISTRY[name] = fn
+        return fn
+
+    return decorator
 
 
-def instrument(*adapters: str) -> None:
-    raise NotImplementedError("S1.3 part c")
+_ENTRYPOINT_REGISTRY: dict[str, Callable[..., Any]] = {}
 
 
-def uninstrument(*adapters: str) -> None:
-    raise NotImplementedError("S1.3 part c")
+# ---------------------------------------------------------------------------
+# instrument()/uninstrument() — adapter registry scaffolding (SPEC_3 §11 real
+# adapters land in S1.6; S1.3 ships only the registry + a "noop" test adapter)
+# ---------------------------------------------------------------------------
+
+_ADAPTER_REGISTRY: dict[str, str] = {
+    "noop": "tracelens.integrations.noop",
+}
+_installed_adapters: set[str] = set()
+_adapter_lock = threading.Lock()
+
+
+def instrument(*names: str) -> None:
+    """`tracelens.instrument("openai", "anthropic", ...)` (SPEC_3 §9.1).
+    Unknown adapter name -> `ValueError` (programmer-contract error, raised
+    eagerly, matching this module's established convention). Known name ->
+    import `tracelens.integrations.<name>` and call its `install()`,
+    idempotently (a no-op if already installed)."""
+    for name in names:
+        if name not in _ADAPTER_REGISTRY:
+            raise ValueError(f"tracelens.instrument(): unknown adapter {name!r}")
+        with _adapter_lock:
+            if name in _installed_adapters:
+                continue
+            module = importlib.import_module(_ADAPTER_REGISTRY[name])
+            module.install()
+            _installed_adapters.add(name)
+
+
+def uninstrument(*names: str) -> None:
+    """Inverse of `instrument()`. Unknown adapter name -> `ValueError`, same
+    contract as `instrument()`."""
+    for name in names:
+        if name not in _ADAPTER_REGISTRY:
+            raise ValueError(f"tracelens.uninstrument(): unknown adapter {name!r}")
+        with _adapter_lock:
+            if name not in _installed_adapters:
+                continue
+            module = importlib.import_module(_ADAPTER_REGISTRY[name])
+            module.uninstall()
+            _installed_adapters.discard(name)
+
+
+def force_record(trace_id: str | None = None) -> None:
+    """`tracelens.force_record()` (SPEC_3 §9.4 "header trigger" stand-in — the
+    real HTTP-header integration lands with the server; for now this explicit
+    SDK call plays that role). Marks the current trace (or `trace_id`, if
+    given) so its retro buffer flushes as RECORD fidelity even on success/no
+    other trigger."""
+    retro.force_record(trace_id)

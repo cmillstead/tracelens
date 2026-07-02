@@ -28,6 +28,12 @@ class RecordingTransport:
 
 
 def _init_with_recording(**overrides) -> RecordingTransport:
+    # record_triggers=() disables S1.3 part c retroactive-record buffering for
+    # these concurrency/context tests (unrelated to retro semantics); without
+    # it, the Config default `mode="observe"` + `record_triggers=("failure",)`
+    # would buffer non-workflow-start/end events and hide them from
+    # `transport.events()` on success. See test_sdk_retro.py for retro coverage.
+    overrides.setdefault("record_triggers", ())
     cfg = Config(project="checkout-agent", transport="none", flush_interval_s=0.02, **overrides)
     transport = RecordingTransport()
     client = Client(cfg, transport=transport)

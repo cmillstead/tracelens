@@ -1,25 +1,29 @@
 # Current Milestone
 
-**Active:** S1.3 — SDK observe+record
+**Active:** S1.4 — local server (ingest, SQLite store, finalization, score wiring)
 
-Done: S1.1 (scaffold), S1.2 (TLP/2 core: generated proto, FileBlobStore CAS + gc,
-value builder with inline/blob/cap semantics, EnvManifest collection, pricing table
-+ cost computation, redaction detectors + profiles — 90 tests green).
+Done: S1.1 (scaffold) · S1.2 (TLP/2 core, 90 tests) · S1.3 (SDK observe+record, 224
+tests total: context/lamport propagation, buffering client with never-crash guarantees,
+http/file/stdout transports with spool fallback, full public API, WORKFLOW_START
+checkpoint assembly, prompt() provenance via TrackedStr, COFR memory proxy, clock/rng/
+uuid capture + opt-in patches, retroactive record buffer with failure/sample triggers,
+socket audit hook, examples/record_demo integration-checked).
 
-S1.3 items (reading list: SPEC_3 §9 + SPEC_2 §7; see docs/spec/MASTER_SPEC.md):
-- [ ] Context propagation (contextvars trace/span stack; actor_id; lamport clock wiring)
-- [ ] Event construction + envelope validation against generated proto
-- [ ] Buffering client (bounded deque, background flusher thread, batching, retries, atexit, fork-safety)
-- [ ] Transports: http (protobuf+gzip), file (JSONL spool), stdout, none
-- [ ] Public API: init/workflow/step/emit + typed helpers per SPEC_3 §9.1
-- [ ] prompt() provenance helper; state() registration; wrap_memory() COFR proxy
-- [ ] now()/random()/uuid4() capture + opt-in context-scoped patches
-- [ ] Retroactive record buffer + triggers (failure/header/sample) per SPEC_3 §9.4
-- [ ] WORKFLOW_START checkpoint assembly (state scopes + COFR + envmanifest.collect)
-- [ ] Socket audit hook (sys.addaudithook) feeding score facts
+S1.4 items (reading list: SPEC_4 §12–14 + SPEC_2 §7.1–7.3; see docs/spec/MASTER_SPEC.md):
+- [ ] Add Batch message to tlp.proto (additive) + protobuf ingest content-type;
+      http transport switches to it (currently JSON array per documented deferral)
+- [ ] FastAPI app factory + POST /v1/events (validation, 207 partial failure, enrichment:
+      received_at, cost via tracelens_core.cost)
+- [ ] PUT/HEAD /v1/blobs/{sha256} backed by tracelens_core.cas.FileBlobStore
+- [ ] SQLite TraceStore per SPEC_4 §13.2 DDL + migrations runner
+- [ ] Trace finalization job (workflow END or idle timeout): TraceSummary + score via
+      tracelens_core.score (facts from events incl. audit log-warns)
+- [ ] GET /api/v2 trace endpoints (traces list/detail/events/score) + WS live tail
+- [ ] `tracelens ui` CLI entry boots the server (no UI bundle yet — API only)
+- [ ] Spool import on startup (SDK file-transport fallback ingestion)
 
-Exit criteria: an example app emits a well-formed RECORD-fidelity trace to the file
-transport; envelope round-trips through generated proto; SDK emit path <50µs benchmark
-test; all CLAUDE.md rule-12 behaviors (never crash/block host) covered by tests.
+Exit criteria: record_demo app pointed at the running server (http transport) produces
+a queryable trace via GET /api/v2/.../traces/{id} with a computed ReplayabilityManifest;
+storage conformance suite green on SQLite; 207 semantics tested.
 
-Next: S1.4 (local server: ingest, SQLite store, finalization, score wiring).
+Next: S1.5 (Timeline UI) or S1.6 (adapters wave 1) — order per SPEC_8 §28.

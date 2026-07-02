@@ -33,7 +33,17 @@ class RecordingTransport:
 def _init_with_recording(**overrides) -> RecordingTransport:
     """Bypass tracelens.init()'s transport factory so we can inject a fake
     transport directly, while still exercising the real Client/singleton
-    plumbing that init() installs."""
+    plumbing that init() installs.
+
+    `record_triggers=()` by default: this file's tests exercise workflow/step
+    event-sequence shape, not S1.3 part c's retroactive-record buffering
+    (`test_sdk_retro.py` covers that explicitly with its own `_init_with_recording`
+    that leaves the default `record_triggers=("failure",)` in place). Without
+    this override, every `mode="observe"` workflow here (the Config default)
+    would buffer all non-workflow-start/end events and only flush them on
+    failure, hiding step events from tests that don't care about retro at all.
+    """
+    overrides.setdefault("record_triggers", ())
     cfg = Config(project="checkout-agent", transport="none", flush_interval_s=0.02, **overrides)
     transport = RecordingTransport()
     client = Client(cfg, transport=transport)

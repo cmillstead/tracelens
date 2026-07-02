@@ -2,34 +2,39 @@
 CofrEntries), SPEC_3 §9.3 ("WORKFLOW_START checkpoint assembled automatically:
 registered state scopes + COFR store wrappers + EnvManifest collection").
 
-S1.3 scope: this module wires the seams part c (`tracelens.state()`,
-`tracelens.wrap_memory()`, record-mode primitives) will fill in.
-`registered_scopes()` / `cofr_snapshots()` return empty dicts for now — no
-state-registration or COFR-wrapper machinery exists yet — so a S1.3 checkpoint
-always has `state={}` and `memory={}`, but `env` is real (envmanifest.collect())
-and `checkpoint_id`/`kind` are always populated. That keeps
-`build_start_checkpoint()` the single seam every future scope/COFR registration
-plugs into without changing its call sites in `tracelens/__init__.py`.
+S1.3 part c: `registered_scopes()` reads `tracelens.record`'s `state(scope, obj)`
+registry; `cofr_snapshots()` reads `tracelens.record`'s `wrap_memory(...)`
+proxy registry. `build_start_checkpoint()` threads both into
+`checkpoint.state`/`checkpoint.memory`.
 """
 
 from __future__ import annotations
+
+import copy
+import logging
 
 from tracelens_core import envmanifest
 from tracelens_core.generated.tlp.v2 import tlp_pb2
 from tracelens_core.ids import new_ulid
 
+logger = logging.getLogger("tracelens")
+_warned_scopes: set[str] = set()
+
 
 def registered_scopes() -> dict[str, object]:
-    """Placeholder seam for `tracelens.state(scope, obj)` registrations (part c).
-    Returns scope_name -> object-to-be-canonicalized. Empty until part c lands."""
-    return {}
+    """Reads `tracelens.state(scope, obj)` registrations from `tracelens.record`.
+    Returns scope_name -> the raw (not yet deep-copied) registered object."""
+    from tracelens import record
+
+    return record.registered_scopes()
 
 
-def cofr_snapshots() -> dict[str, object]:
-    """Placeholder seam for `tracelens.wrap_memory(store, name)` COFR proxies
-    (part c). Returns store_name -> {key: value} first-read entries. Empty
-    until part c lands."""
-    return {}
+def cofr_snapshots() -> dict[str, dict[str, tlp_pb2.Value]]:
+    """Reads all `tracelens.wrap_memory(store, name)` proxies' COFR entries
+    from `tracelens.record`. Returns store_name -> {key: Value}."""
+    from tracelens import record
+
+    return record.cofr_snapshots()
 
 
 def build_start_checkpoint(
@@ -37,14 +42,19 @@ def build_start_checkpoint(
     env_var_allowlist: list[str] | None = None,
     secret_names: list[str] | None = None,
 ) -> tlp_pb2.Checkpoint:
-    """Assemble a WORKFLOW_START Checkpoint: registered state scopes (empty
-    seam for now) + COFR store wrappers (empty seam for now) + EnvManifest
-    collection (real, via `tracelens_core.envmanifest.collect()`).
+    """Assemble a WORKFLOW_START Checkpoint: registered state scopes + COFR
+    store wrappers + EnvManifest collection (real, via
+    `tracelens_core.envmanifest.collect()`).
 
-    Values in `state`/`memory` maps, when non-empty, are JSON payloads run
-    through `tracelens_core.values` conventions elsewhere; since both seams
-    are empty in S1.3 this function never needs to build a Value itself.
+    Each registered state scope is deep-copied BEFORE being turned into a
+    Value (`tracelens_core.values.build_value_sync`), so later mutation of the
+    live object never retroactively changes what was checkpointed. A scope
+    whose object isn't JSON-serializable is skipped with a warn-once (per
+    scope name) rather than crashing (CLAUDE.md rule 12) — the rest of the
+    checkpoint still gets built.
     """
+    from tracelens_core.values import build_value_sync
+
     manifest_dict = envmanifest.collect(
         env_var_allowlist=env_var_allowlist,
         secret_names=secret_names,
@@ -62,7 +72,27 @@ def build_start_checkpoint(
         kind=tlp_pb2.Checkpoint.WORKFLOW_START,
         env=env_manifest,
     )
-    # registered_scopes()/cofr_snapshots() are empty dicts in S1.3; when part c
-    # populates them, callers will thread Value-building through here. Nothing
-    # to add to `checkpoint.state` / `checkpoint.memory` yet.
+
+    for scope, obj in registered_scopes().items():
+        try:
+            snapshot = copy.deepcopy(obj)
+            value = build_value_sync(snapshot, "application/json")
+        except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+            if scope not in _warned_scopes:
+                _warned_scopes.add(scope)
+                logger.warning(
+                    "tracelens: state scope %r is not JSON-serializable; skipped in checkpoint",
+                    scope,
+                )
+            continue
+        checkpoint.state[scope].CopyFrom(value)
+
+    for store_name, entries in cofr_snapshots().items():
+        if not entries:
+            continue
+        cofr = tlp_pb2.CofrEntries()
+        for key, value in entries.items():
+            cofr.entries[key].CopyFrom(value)
+        checkpoint.memory[store_name].CopyFrom(tlp_pb2.MemorySnapshot(cofr=cofr))
+
     return checkpoint
