@@ -7,8 +7,8 @@ mutating golden fixtures (SPEC_7 §27.6).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 RULES_VERSION = 1  # bump on ANY rule logic change -> invalidates RCA cache
