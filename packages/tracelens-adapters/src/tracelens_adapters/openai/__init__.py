@@ -13,16 +13,598 @@ Mapping (implement EXACTLY; golden test enforces):
            (ordinal, delta, cumulative_digest, coalesce <=100ms/4KiB)
 Patch points: openai.resources.chat.completions.Completions.create (+Async),
 openai.resources.responses.Responses.create (+Async). Idempotent; unpatch keeps refs.
+
+Implementation notes (S1.6):
+  - `install()` imports `openai` lazily; this milestone's CONSTRAINT is that the
+    `openai` package is not a dependency and may not be importable at all (no
+    network in CI) — `install()` degrades to a warn-once no-op rather than
+    raising when the import fails (CLAUDE.md rule 12).
+  - Only `openai.resources.chat.completions.Completions.create` (+ Async) are
+    patched in this milestone. `responses.Responses.create` is named in SPEC_3
+    §11's table for completeness but the fake/real SDK surface exercised by
+    this milestone's tests and demo is chat.completions; patching it is left as
+    a follow-up (documented deviation, see the milestone report) rather than
+    guessed at without a real `openai.resources.responses` shape to verify
+    against.
+  - The pure mapping (request/response/chunk dict -> TLP/2 body fields) lives
+    in `mapping.py`, dependency-free of `openai`/`tracelens`/`tracelens_core`,
+    so it is unit-testable without any of those installed. This module is the
+    seam that turns those plain dicts into real `tlp_pb2` messages and emits
+    them via `tracelens._emit_body` (the same internal seam `audit.py` uses).
+  - Every patched entry point is wrapped with `AdapterBase`/`base.never_raise`
+    semantics: mapping/emission failures never prevent the host's real network
+    call from completing, and never raise into caller code.
 """
 
+from __future__ import annotations
+
+import logging
+import time
+from typing import Any
+
 from tracelens_adapters.base import AdapterBase
+
+logger = logging.getLogger("tracelens.adapters.openai")
+
+BOUNDARY_ID = "model:openai.chat"
+
+
+def _model_dump(obj: Any) -> dict[str, Any]:
+    """Best-effort coercion of an openai SDK request/response/chunk object (a
+    pydantic model in the real SDK, a plain dict or `types.SimpleNamespace` in
+    tests/fakes) to a plain dict, matching the shapes `mapping.py` expects.
+    Never raises: unrecognized shapes fall back to `{}` rather than crashing
+    the host call (CLAUDE.md rule 12) — a degraded/empty capture beats a
+    crashed request."""
+    if obj is None:
+        return {}
+    if isinstance(obj, dict):
+        return obj
+    for method_name in ("model_dump", "to_dict", "dict"):
+        method = getattr(obj, "model_dump", None) if method_name == "model_dump" else None
+        method = method or getattr(obj, method_name, None)
+        if callable(method):
+            try:
+                return method()
+            except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+                continue
+    if hasattr(obj, "__dict__"):
+        try:
+            return _deep_dump(vars(obj))
+        except Exception:  # noqa: BLE001
+            return {}
+    return {}
+
+
+def _deep_dump(value: Any) -> Any:
+    """Recursively coerce nested SimpleNamespace/pydantic-like objects (as used
+    by the fake openai module in tests) into plain dicts/lists/primitives."""
+    if isinstance(value, dict):
+        return {k: _deep_dump(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_deep_dump(v) for v in value]
+    if hasattr(value, "__dict__") and not isinstance(value, str | bytes | int | float | bool):
+        return _deep_dump(vars(value))
+    return value
 
 
 class OpenAIAdapter(AdapterBase):
     name = "openai"
 
+    def __init__(self) -> None:
+        self._orig_create: Any = None
+        self._orig_acreate: Any = None
+        self._patched_cls: Any = None
+        self._patched_async_cls: Any = None
+
+    def declare_boundaries(self) -> list:
+        from tracelens_core.registry import BoundaryDecl
+
+        return [
+            BoundaryDecl(
+                boundary_id=BOUNDARY_ID,
+                determinism="NONDETERMINISTIC",
+                effect="EXTERNAL",
+            )
+        ]
+
     def install(self) -> None:
-        raise NotImplementedError("S1.6 — Spec: SPEC_3 §11; module docstring is the mapping")
+        """Idempotent. Imports `openai` lazily; if it isn't importable (this
+        milestone's CONSTRAINT: no `openai` dependency, no network), degrades
+        to a warn-once no-op rather than raising (CLAUDE.md rule 12)."""
+        try:
+            self._install_unsafe()
+        except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+            logger.warning("tracelens openai adapter: install() failed", exc_info=True)
+
+    def _install_unsafe(self) -> None:
+        if self.installed:
+            return
+
+        try:
+            import openai.resources.chat.completions as completions_mod
+        except ImportError:
+            logger.warning(
+                "tracelens openai adapter: `openai` package not importable; "
+                "install() is a no-op (capture disabled for this process)"
+            )
+            return
+
+        _emit_register_boundary()
+
+        completions_cls = completions_mod.Completions
+        async_completions_cls = completions_mod.AsyncCompletions
+
+        self._orig_create = completions_cls.create
+        self._orig_acreate = async_completions_cls.create
+        self._patched_cls = completions_cls
+        self._patched_async_cls = async_completions_cls
+
+        completions_cls.create = _wrap_create_sync(self._orig_create)
+        async_completions_cls.create = _wrap_create_async(self._orig_acreate)
+
+        self.installed = True
 
     def uninstall(self) -> None:
-        raise NotImplementedError("S1.6")
+        try:
+            self._uninstall_unsafe()
+        except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+            logger.warning("tracelens openai adapter: uninstall() failed", exc_info=True)
+
+    def _uninstall_unsafe(self) -> None:
+        if not self.installed:
+            return
+        if self._patched_cls is not None and self._orig_create is not None:
+            self._patched_cls.create = self._orig_create
+        if self._patched_async_cls is not None and self._orig_acreate is not None:
+            self._patched_async_cls.create = self._orig_acreate
+        self._orig_create = None
+        self._orig_acreate = None
+        self._patched_cls = None
+        self._patched_async_cls = None
+        self.installed = False
+
+
+def _emit_register_boundary() -> None:
+    """RegisterBoundary at install (SPEC_3 §11), never raising into the host."""
+    try:
+        import tracelens
+        from tracelens_core.generated.tlp.v2 import tlp_pb2
+
+        tracelens._emit_body(
+            "register_boundary",
+            tlp_pb2.RegisterBoundary(
+                boundary_id=BOUNDARY_ID,
+                determinism=tlp_pb2.NONDETERMINISTIC,
+                effect=tlp_pb2.EXTERNAL,
+                source="static",
+                registry_complete=True,
+            ),
+            phase="point",
+            determinism="nondeterministic",
+            effect="external",
+        )
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: RegisterBoundary emission failed", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Shared request/response -> event emission (used by both sync and async
+# wrappers; kept provider-symmetric with the pure functions in mapping.py)
+# ---------------------------------------------------------------------------
+
+
+def _build_request_dict(args: tuple, kwargs: dict[str, Any]) -> dict[str, Any]:
+    """`Completions.create(self, **kwargs)` — the real openai client is
+    keyword-only for request params past `self`; `args` beyond `self` should
+    normally be empty, but tolerate positional callers defensively."""
+    request = dict(kwargs)
+    return request
+
+
+def _emit_model_request(request_dict: dict[str, Any]) -> str | None:
+    """Emits the ModelRequest START event. Returns the resolved model_alias
+    (for logging/debug only) or None on failure. Never raises."""
+    try:
+        import tracelens
+        from tracelens_core.generated.tlp.v2 import tlp_pb2
+
+        from tracelens_adapters.openai import mapping
+
+        fields = mapping.request_to_model_request_fields(request_dict)
+
+        params = fields["params"]
+        sampling_params = tlp_pb2.SamplingParams(
+            tool_choice=params["tool_choice"],
+            stop=params["stop"],
+            provider_flags=params["provider_flags"],
+        )
+        if params["temperature"] is not None:
+            sampling_params.temperature = float(params["temperature"])
+        if params["max_tokens"] is not None:
+            sampling_params.max_tokens = int(params["max_tokens"])
+        if params["top_p"] is not None:
+            sampling_params.top_p = float(params["top_p"])
+        if params["top_k"] is not None:
+            sampling_params.top_k = float(params["top_k"])
+        if params["frequency_penalty"] is not None:
+            sampling_params.frequency_penalty = float(params["frequency_penalty"])
+        if params["presence_penalty"] is not None:
+            sampling_params.presence_penalty = float(params["presence_penalty"])
+
+        tools_offered = [
+            tlp_pb2.ToolSchemaRef(
+                name=t["name"],
+                schema=_value_from_payload(t["schema"]),
+            )
+            for t in fields["tools_offered"]
+        ]
+
+        call_input_value = _value_from_payload(fields["call_input"])
+
+        model_request = tlp_pb2.ModelRequest(
+            call=tlp_pb2.BoundaryCall(
+                boundary_id=BOUNDARY_ID,
+                invocation_index=_next_index(),
+                input=call_input_value,
+            ),
+            provider=fields["provider"],
+            model_alias=fields["model_alias"],
+            params=sampling_params,
+            tools_offered=tools_offered,
+            response_format=_value_from_payload(fields["response_format"]),
+            stream=fields["stream"],
+        )
+        if fields["seed"] is not None:
+            model_request.seed = int(fields["seed"])
+
+        tracelens._emit_body(
+            "model_request",
+            model_request,
+            phase="start",
+            determinism="nondeterministic",
+            effect="external",
+        )
+        return fields["model_alias"]
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: ModelRequest emission failed", exc_info=True)
+        return None
+
+
+def _value_from_payload(payload: Any) -> Any:
+    from tracelens import _build_value_sync
+
+    return _build_value_sync(payload, capture_content=_capture_content())
+
+
+def _capture_content() -> bool:
+    import tracelens
+
+    cfg = tracelens._config
+    return cfg.capture_content if cfg is not None else True
+
+
+def _next_index() -> int:
+    from tracelens import context
+
+    ctx = context.get_context()
+    return context.next_invocation_index(BOUNDARY_ID, ctx.trace_id, ctx.actor_id)
+
+
+def _emit_model_response_from_fields(fields: dict[str, Any]) -> None:
+    try:
+        import tracelens
+        from tracelens_core.generated.tlp.v2 import tlp_pb2
+
+        tool_calls = [
+            tlp_pb2.ToolCallRequest(
+                tool_call_id=tc["tool_call_id"],
+                name=tc["name"],
+                arguments=_value_from_payload(tc["arguments"]),
+            )
+            for tc in fields["tool_calls"]
+        ]
+
+        status = tlp_pb2.SUCCESS if fields["status"] == "success" else tlp_pb2.ERROR
+        result = tlp_pb2.BoundaryResult(
+            output=_value_from_payload(fields["output_content"]),
+            status=status,
+            metrics=tlp_pb2.Metrics(
+                tokens_in=fields["usage"]["tokens_in"],
+                tokens_out=fields["usage"]["tokens_out"],
+                tokens_cached=fields["usage"]["tokens_cached"],
+                ttft_ms=fields.get("ttft_ms") or 0.0,
+            ),
+        )
+        if fields["status"] != "success" and "error" in fields:
+            err = fields["error"]
+            result.error.CopyFrom(
+                tlp_pb2.ErrorDetail(
+                    type=err["type"],
+                    message=err["message"],
+                    http_status=err["http_status"],
+                    retryable=err["retryable"],
+                    handled=err.get("handled", False),
+                )
+            )
+
+        model_response = tlp_pb2.ModelResponse(
+            result=result,
+            model_snapshot=fields["model_snapshot"],
+            finish_reason=fields["finish_reason"],
+            tool_calls=tool_calls,
+            provider_response_id=fields["provider_response_id"],
+            snapshot_unavailable_reason=fields["snapshot_unavailable_reason"],
+        )
+
+        tracelens._emit_body(
+            "model_response",
+            model_response,
+            phase="end",
+            determinism="nondeterministic",
+            effect="external",
+        )
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: ModelResponse emission failed", exc_info=True)
+
+
+def _emit_stream_chunk(chunk_fields: dict[str, Any]) -> None:
+    try:
+        import tracelens
+        from tracelens_core.generated.tlp.v2 import tlp_pb2
+
+        tracelens._emit_body(
+            "model_stream_chunk",
+            tlp_pb2.ModelStreamChunk(
+                ordinal=chunk_fields["ordinal"],
+                delta_type=chunk_fields["delta_type"],
+                delta=_value_from_payload(chunk_fields["delta"]),
+                cumulative_digest=chunk_fields["cumulative_digest"],
+                offset_ms=chunk_fields["offset_ms"],
+                final=chunk_fields["final"],
+                cancellation=chunk_fields.get("cancellation", ""),
+            ),
+            phase="point",
+            determinism="nondeterministic",
+            effect="external",
+        )
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: ModelStreamChunk emission failed", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Streaming iterator wrappers
+# ---------------------------------------------------------------------------
+
+
+class _TracedStreamIterator:
+    """Wraps a sync streaming iterator returned by `Completions.create(...,
+    stream=True)`. Emits ModelStreamChunk events per A-R1.1 as the HOST
+    iterates (never on our own background thread — chunk capture must track
+    real consumption, matching "adapters MUST emit chunks when the host app
+    consumes deltas"). Emits the final ModelResponse, assembled from
+    accumulated deltas, at iterator exhaustion (StopIteration) or on an
+    exception raised by the underlying stream."""
+
+    def __init__(self, wrapped: Any, *, request_start_ms: float = 0.0) -> None:
+        from tracelens_adapters.openai.mapping import StreamAccumulator
+
+        self._wrapped = wrapped
+        self._acc = StreamAccumulator(request_start_ms=request_start_ms)
+        self._finalized = False
+
+    def __iter__(self) -> _TracedStreamIterator:
+        return self
+
+    def __next__(self) -> Any:
+        try:
+            chunk = next(self._wrapped)
+        except StopIteration:
+            self._finalize()
+            raise
+        except Exception as exc:
+            self._finalize_error(exc)
+            raise
+        self._on_chunk(chunk)
+        return chunk
+
+    def _on_chunk(self, chunk: Any) -> None:
+        try:
+            from tracelens_adapters.openai import mapping
+
+            chunk_dict = _model_dump(chunk)
+            now = mapping.now_ms()
+            for chunk_fields in self._acc.add_chunk(chunk_dict, now_ms=now):
+                _emit_stream_chunk(chunk_fields)
+        except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+            logger.warning("tracelens openai adapter: stream chunk capture failed", exc_info=True)
+
+    def _finalize(self) -> None:
+        if self._finalized:
+            return
+        self._finalized = True
+        try:
+            from tracelens_adapters.openai import mapping
+
+            final_chunk = self._acc.force_flush(now_ms=mapping.now_ms())
+            if final_chunk is not None:
+                _emit_stream_chunk(final_chunk)
+            fields = self._acc.finalize()
+            fields["ttft_ms"] = self._acc.ttft_ms or 0.0
+            _emit_model_response_from_fields(fields)
+        except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+            logger.warning("tracelens openai adapter: stream finalization failed", exc_info=True)
+
+    def _finalize_error(self, exc: BaseException) -> None:
+        if self._finalized:
+            return
+        self._finalized = True
+        try:
+            from tracelens_adapters.openai import mapping
+
+            fields = mapping.error_to_model_response_fields(exc)
+            _emit_model_response_from_fields(fields)
+        except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+            logger.warning(
+                "tracelens openai adapter: stream error finalization failed", exc_info=True
+            )
+
+
+class _TracedAsyncStreamIterator:
+    """Async counterpart to `_TracedStreamIterator`."""
+
+    def __init__(self, wrapped: Any, *, request_start_ms: float = 0.0) -> None:
+        from tracelens_adapters.openai.mapping import StreamAccumulator
+
+        self._wrapped = wrapped
+        self._acc = StreamAccumulator(request_start_ms=request_start_ms)
+        self._finalized = False
+
+    def __aiter__(self) -> _TracedAsyncStreamIterator:
+        return self
+
+    async def __anext__(self) -> Any:
+        try:
+            chunk = await self._wrapped.__anext__()
+        except StopAsyncIteration:
+            self._finalize()
+            raise
+        except Exception as exc:
+            self._finalize_error(exc)
+            raise
+        self._on_chunk(chunk)
+        return chunk
+
+    def _on_chunk(self, chunk: Any) -> None:
+        _TracedStreamIterator._on_chunk(self, chunk)  # type: ignore[arg-type]
+
+    def _finalize(self) -> None:
+        _TracedStreamIterator._finalize(self)  # type: ignore[arg-type]
+
+    def _finalize_error(self, exc: BaseException) -> None:
+        _TracedStreamIterator._finalize_error(self, exc)  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# create() wrappers
+# ---------------------------------------------------------------------------
+
+
+def _wrap_create_sync(orig_create: Any) -> Any:
+    import functools
+
+    @functools.wraps(orig_create)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        request_dict = _safe_build_request(args, kwargs)
+        stream_requested = bool(kwargs.get("stream", False))
+
+        _safe_emit_request(request_dict)
+
+        from tracelens import audit
+
+        start_ms = time.monotonic() * 1000.0
+        try:
+            with audit.boundary_active():
+                response = orig_create(self, *args, **kwargs)
+        except Exception as exc:
+            _safe_emit_error(exc)
+            raise
+
+        if stream_requested:
+            return _TracedStreamIterator(response, request_start_ms=start_ms)
+
+        _safe_emit_response(response, ttft_ms=(time.monotonic() * 1000.0) - start_ms)
+        return response
+
+    return wrapper
+
+
+def _wrap_create_async(orig_create: Any) -> Any:
+    import functools
+
+    @functools.wraps(orig_create)
+    async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        request_dict = _safe_build_request(args, kwargs)
+        stream_requested = bool(kwargs.get("stream", False))
+
+        _safe_emit_request(request_dict)
+
+        from tracelens import audit
+
+        start_ms = time.monotonic() * 1000.0
+        try:
+            with audit.boundary_active():
+                response = await orig_create(self, *args, **kwargs)
+        except Exception as exc:
+            _safe_emit_error(exc)
+            raise
+
+        if stream_requested:
+            return _TracedAsyncStreamIterator(response, request_start_ms=start_ms)
+
+        _safe_emit_response(response, ttft_ms=(time.monotonic() * 1000.0) - start_ms)
+        return response
+
+    return wrapper
+
+
+def _safe_build_request(args: tuple, kwargs: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return _build_request_dict(args, kwargs)
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: request extraction failed", exc_info=True)
+        return {}
+
+
+def _safe_emit_request(request_dict: dict[str, Any]) -> None:
+    try:
+        _emit_model_request(request_dict)
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: request emission failed", exc_info=True)
+
+
+def _safe_emit_response(response: Any, *, ttft_ms: float) -> None:
+    try:
+        from tracelens_adapters.openai import mapping
+
+        response_dict = _model_dump(response)
+        fields = mapping.response_to_model_response_fields(response_dict)
+        fields["ttft_ms"] = ttft_ms
+        _emit_model_response_from_fields(fields)
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: response emission failed", exc_info=True)
+
+
+def _safe_emit_error(exc: BaseException) -> None:
+    try:
+        from tracelens_adapters.openai import mapping
+
+        fields = mapping.error_to_model_response_fields(exc)
+        _emit_model_response_from_fields(fields)
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: error emission failed", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Module-level install()/uninstall() convenience (matches
+# `tracelens.integrations.noop`'s module-function convention so this adapter
+# COULD be wired into `tracelens.instrument("openai")`'s registry later
+# without an API change; not wired in S1.6 since tracelens-sdk does not
+# depend on tracelens-adapters (correct dependency direction, SPEC_1 §3) —
+# callers use `OpenAIAdapter().install()` directly, or a host app can map
+# `tracelens.instrument()`'s registry to this module in its OWN init code.)
+# ---------------------------------------------------------------------------
+
+_singleton = OpenAIAdapter()
+
+
+def install() -> None:
+    _singleton.install()
+
+
+def uninstall() -> None:
+    _singleton.uninstall()
+
+
+def is_installed() -> bool:
+    return _singleton.installed

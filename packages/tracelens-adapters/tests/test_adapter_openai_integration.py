@@ -1,0 +1,450 @@
+"""Integration test: a FAKE `openai` module installed into `sys.modules`
+(faithful minimal structure matching openai v1's `openai.resources.chat.
+completions.Completions`/`AsyncCompletions`) + a tracelens recording
+transport. Asserts the full event sequence (RegisterBoundary, ModelRequest,
+[ModelStreamChunk...], ModelResponse) field-by-field.
+
+Spec: SPEC_3 §11 row 1; `tracelens_adapters.openai.__init__`'s module
+docstring is the normative mapping this test enforces.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+import types
+from types import SimpleNamespace
+
+import pytest
+import tracelens
+from tracelens.client import Client
+from tracelens.config import Config
+from tracelens_core.generated.tlp.v2 import tlp_pb2
+
+# ---------------------------------------------------------------------------
+# Recording transport (mirrors packages/tracelens-sdk/tests/test_sdk_api_typed_helpers.py)
+# ---------------------------------------------------------------------------
+
+
+class RecordingTransport:
+    def __init__(self) -> None:
+        self.batches: list[list[tlp_pb2.Event]] = []
+        self._lock = threading.Lock()
+
+    def send(self, batch: list[tlp_pb2.Event]) -> None:
+        with self._lock:
+            self.batches.append(list(batch))
+
+    def events(self) -> list[tlp_pb2.Event]:
+        with self._lock:
+            return [evt for batch in self.batches for evt in batch]
+
+
+def _init_with_recording(**overrides) -> RecordingTransport:
+    cfg = Config(
+        project="openai-adapter-test", transport="none", flush_interval_s=0.02, **overrides
+    )
+    transport = RecordingTransport()
+    client = Client(cfg, transport=transport)
+    with tracelens._STATE_LOCK:
+        old_client = tracelens._client
+        tracelens._client = client
+        tracelens._config = cfg
+    if old_client is not None:
+        old_client.shutdown()
+    return transport
+
+
+def teardown_function() -> None:
+    tracelens.shutdown()
+    _uninstall_fake_openai()
+
+
+# ---------------------------------------------------------------------------
+# Fake `openai` module: minimal but faithful structure. Response objects use
+# `types.SimpleNamespace` (no pydantic dependency), matching what the real
+# SDK's `.model_dump()`-shaped objects look like once the adapter's
+# `_model_dump` helper recursively unwraps them.
+# ---------------------------------------------------------------------------
+
+
+class FakeCompletions:
+    """Stand-in for `openai.resources.chat.completions.Completions`. The
+    class attribute `create` is what the adapter patches; test bodies set
+    `FakeCompletions.next_response` / `next_error` / `next_stream_chunks`
+    before invoking, mirroring how a real call would branch on `stream=`."""
+
+    next_response: SimpleNamespace | None = None
+    next_error: Exception | None = None
+    next_stream_chunks: list[SimpleNamespace] | None = None
+    calls: list[dict] = []
+
+    def create(self, **kwargs):
+        FakeCompletions.calls.append(kwargs)
+        if FakeCompletions.next_error is not None:
+            raise FakeCompletions.next_error
+        if kwargs.get("stream"):
+            return iter(FakeCompletions.next_stream_chunks or [])
+        return FakeCompletions.next_response
+
+
+class FakeAsyncCompletions:
+    calls: list[dict] = []
+
+    async def create(self, **kwargs):
+        FakeAsyncCompletions.calls.append(kwargs)
+        if FakeCompletions.next_error is not None:
+            raise FakeCompletions.next_error
+        return FakeCompletions.next_response
+
+
+def _install_fake_openai() -> None:
+    openai_mod = types.ModuleType("openai")
+    resources_mod = types.ModuleType("openai.resources")
+    chat_mod = types.ModuleType("openai.resources.chat")
+    completions_mod = types.ModuleType("openai.resources.chat.completions")
+    completions_mod.Completions = FakeCompletions
+    completions_mod.AsyncCompletions = FakeAsyncCompletions
+
+    # Real submodule imports (`import openai.resources.chat.completions`) walk
+    # attribute access on each parent package, not just `sys.modules` -- wire
+    # the parent -> child attributes so `import a.b.c` resolves correctly.
+    openai_mod.resources = resources_mod
+    resources_mod.chat = chat_mod
+    chat_mod.completions = completions_mod
+
+    sys.modules["openai"] = openai_mod
+    sys.modules["openai.resources"] = resources_mod
+    sys.modules["openai.resources.chat"] = chat_mod
+    sys.modules["openai.resources.chat.completions"] = completions_mod
+
+    FakeCompletions.next_response = None
+    FakeCompletions.next_error = None
+    FakeCompletions.next_stream_chunks = None
+    FakeCompletions.calls = []
+    FakeAsyncCompletions.calls = []
+
+
+def _uninstall_fake_openai() -> None:
+    for mod in (
+        "openai.resources.chat.completions",
+        "openai.resources.chat",
+        "openai.resources",
+        "openai",
+    ):
+        sys.modules.pop(mod, None)
+
+
+def _make_response(
+    *,
+    content: str = "Hello there!",
+    model: str = "gpt-4o-2024-08-06",
+    finish_reason: str = "stop",
+    tool_calls=None,
+) -> SimpleNamespace:
+    message = SimpleNamespace(role="assistant", content=content, tool_calls=tool_calls)
+    choice = SimpleNamespace(finish_reason=finish_reason, message=message)
+    return SimpleNamespace(
+        id="chatcmpl-abc123",
+        model=model,
+        choices=[choice],
+        usage=SimpleNamespace(
+            prompt_tokens=10,
+            completion_tokens=5,
+            prompt_tokens_details=SimpleNamespace(cached_tokens=2),
+        ),
+    )
+
+
+def _find_events(events, case: str):
+    return [e for e in events if e.WhichOneof("body") == case]
+
+
+# ---------------------------------------------------------------------------
+# Non-streaming: full sequence RegisterBoundary -> ModelRequest -> ModelResponse
+# ---------------------------------------------------------------------------
+
+
+def test_install_emits_register_boundary_once():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    transport = _init_with_recording()
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+        reg_events = _find_events(events, "register_boundary")
+        assert len(reg_events) == 1
+        reg = reg_events[0].register_boundary
+        assert reg.boundary_id == "model:openai.chat"
+        assert reg.determinism == tlp_pb2.NONDETERMINISTIC
+        assert reg.effect == tlp_pb2.EXTERNAL
+        assert reg.source == "static"
+        assert reg.registry_complete is True
+    finally:
+        adapter.uninstall()
+
+
+def test_non_streaming_call_emits_full_field_accurate_sequence():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording()
+    FakeCompletions.next_response = _make_response()
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+
+        client = completions_mod.Completions()
+        result = client.create(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.3,
+            seed=7,
+        )
+        assert result is FakeCompletions.next_response
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+
+        assert [e.WhichOneof("body") for e in events] == [
+            "register_boundary",
+            "model_request",
+            "model_response",
+        ]
+
+        req = events[1].model_request
+        assert req.provider == "openai"
+        assert req.model_alias == "gpt-4o"
+        assert req.call.boundary_id == "model:openai.chat"
+        assert req.call.invocation_index == 0
+        assert req.params.temperature == pytest.approx(0.3)
+        assert req.seed == 7
+        assert req.stream is False
+        assert events[1].determinism == tlp_pb2.NONDETERMINISTIC
+        assert events[1].effect == tlp_pb2.EXTERNAL
+        assert events[1].phase == tlp_pb2.START
+
+        resp = events[2].model_response
+        assert resp.model_snapshot == "gpt-4o-2024-08-06"
+        assert resp.finish_reason == "stop"
+        assert resp.result.status == tlp_pb2.SUCCESS
+        assert resp.result.metrics.tokens_in == 10
+        assert resp.result.metrics.tokens_out == 5
+        assert resp.result.metrics.tokens_cached == 2
+        assert resp.provider_response_id == "chatcmpl-abc123"
+        assert resp.snapshot_unavailable_reason == ""
+        assert events[2].phase == tlp_pb2.END
+    finally:
+        adapter.uninstall()
+
+
+def test_non_streaming_call_with_tool_calls():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording()
+    tool_call = SimpleNamespace(
+        id="call_1",
+        type="function",
+        function=SimpleNamespace(name="get_weather", arguments='{"location": "Boston"}'),
+    )
+    FakeCompletions.next_response = _make_response(
+        content=None, finish_reason="tool_calls", tool_calls=[tool_call]
+    )
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.Completions()
+        client.create(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "weather?"}],
+            tools=[
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                }
+            ],
+        )
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+
+        req = _find_events(events, "model_request")[0].model_request
+        assert len(req.tools_offered) == 1
+        assert req.tools_offered[0].name == "get_weather"
+
+        resp = _find_events(events, "model_response")[0].model_response
+        assert len(resp.tool_calls) == 1
+        assert resp.tool_calls[0].tool_call_id == "call_1"
+        assert resp.tool_calls[0].name == "get_weather"
+        assert resp.finish_reason == "tool_calls"
+    finally:
+        adapter.uninstall()
+
+
+def test_error_response_emits_model_response_with_error_status():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording()
+
+    class FakeRateLimitError(Exception):
+        status_code = 429
+
+    FakeCompletions.next_error = FakeRateLimitError("rate limited")
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.Completions()
+        with pytest.raises(FakeRateLimitError):
+            client.create(model="gpt-4o", messages=[])
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+        resp_events = _find_events(events, "model_response")
+        assert len(resp_events) == 1
+        resp = resp_events[0].model_response
+        assert resp.result.status == tlp_pb2.ERROR
+        assert resp.result.error.type == "FakeRateLimitError"
+        assert resp.result.error.http_status == 429
+    finally:
+        adapter.uninstall()
+
+
+def test_streaming_call_emits_chunks_then_final_response():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording()
+
+    def chunk(content=None, finish_reason=None, model=None):
+        delta = SimpleNamespace(content=content, tool_calls=None)
+        choice = SimpleNamespace(delta=delta, finish_reason=finish_reason)
+        return SimpleNamespace(id="chatcmpl-stream1", model=model, choices=[choice], usage=None)
+
+    FakeCompletions.next_stream_chunks = [
+        chunk(content="Hello", model="gpt-4o-2024-08-06"),
+        chunk(content=" world"),
+        chunk(finish_reason="stop"),
+    ]
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.Completions()
+        stream = client.create(model="gpt-4o", messages=[], stream=True)
+
+        collected = list(stream)
+        assert len(collected) == 3
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+
+        cases = [e.WhichOneof("body") for e in events]
+        assert cases[0] == "register_boundary"
+        assert cases[1] == "model_request"
+        assert cases[-1] == "model_response"
+        # at least one chunk event emitted somewhere in between
+        assert "model_stream_chunk" in cases
+
+        req = events[1].model_request
+        assert req.stream is True
+
+        final_resp = events[-1].model_response
+        assert final_resp.result.status == tlp_pb2.SUCCESS
+        assert final_resp.finish_reason == "stop"
+        assert final_resp.model_snapshot == "gpt-4o-2024-08-06"
+
+        chunk_events = _find_events(events, "model_stream_chunk")
+        ordinals = [e.model_stream_chunk.ordinal for e in chunk_events]
+        assert ordinals == sorted(ordinals)
+        assert chunk_events[-1].model_stream_chunk.final is True
+    finally:
+        adapter.uninstall()
+
+
+@pytest.mark.asyncio
+async def test_async_non_streaming_call_emits_full_sequence():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording()
+    FakeCompletions.next_response = _make_response()
+    FakeCompletions.next_error = None
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.AsyncCompletions()
+        result = await client.create(model="gpt-4o", messages=[{"role": "user", "content": "hi"}])
+        assert result is FakeCompletions.next_response
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+        assert [e.WhichOneof("body") for e in events] == [
+            "register_boundary",
+            "model_request",
+            "model_response",
+        ]
+    finally:
+        adapter.uninstall()
+
+
+def test_uninstall_restores_original_create():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    _init_with_recording()
+
+    original_create = completions_mod.Completions.create
+    adapter = OpenAIAdapter()
+    adapter.install()
+    assert completions_mod.Completions.create is not original_create
+    adapter.uninstall()
+    assert completions_mod.Completions.create is original_create
+
+
+def test_install_is_idempotent():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    _init_with_recording()
+
+    adapter = OpenAIAdapter()
+    adapter.install()
+    patched_once = adapter._patched_cls.create
+    adapter.install()  # second call: no-op, doesn't double-wrap
+    assert adapter._patched_cls.create is patched_once
+    adapter.uninstall()
+
+
+def test_install_without_openai_package_is_a_safe_noop():
+    """Milestone CONSTRAINT: `openai` is not installed in this environment
+    normally -- ensure `install()` degrades gracefully rather than raising
+    when the import fails."""
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _uninstall_fake_openai()  # ensure no fake or real openai module is present
+    adapter = OpenAIAdapter()
+    adapter.install()  # must not raise
+    assert adapter.installed is False
