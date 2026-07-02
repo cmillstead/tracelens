@@ -7,7 +7,7 @@ import hashlib
 import pytest
 from tracelens_core import canonical
 from tracelens_core.cas import FileBlobStore
-from tracelens_core.values import build_value
+from tracelens_core.values import build_value, build_value_sync
 
 
 @pytest.fixture
@@ -161,3 +161,77 @@ async def test_capture_incomplete_exactly_at_cap_boundary_is_not_incomplete(stor
     assert value.capture_incomplete is False
     assert value.WhichOneof("repr") == "blob"
     assert value.blob.size_bytes == small_cap
+
+
+# ---------------------------------------------------------------------------
+# build_value_sync — must be field-for-field identical to build_value(store=None)
+# for every representative payload/threshold/cap scenario (regression coverage
+# for the rule-12 defect: build_value_sync must never need an event loop).
+# ---------------------------------------------------------------------------
+
+
+def _assert_values_equal(sync_value: object, async_value: object) -> None:
+    assert sync_value == async_value  # protobuf messages compare field-for-field
+
+
+async def test_build_value_sync_matches_async_for_small_json_payload():
+    payload = {"a": 1, "b": "small"}
+    sync_value = build_value_sync(payload, "application/json")
+    async_value = await build_value(payload, "application/json", None)
+    _assert_values_equal(sync_value, async_value)
+    assert sync_value.WhichOneof("repr") == "inline"
+
+
+async def test_build_value_sync_matches_async_for_bytes_payload():
+    payload = b"\x00\x01raw-bytes-not-json\x02\x03"
+    sync_value = build_value_sync(payload, "application/octet-stream")
+    async_value = await build_value(payload, "application/octet-stream", None)
+    _assert_values_equal(sync_value, async_value)
+    assert sync_value.WhichOneof("repr") == "inline"
+
+
+async def test_build_value_sync_matches_async_above_cas_threshold():
+    payload = {"data": "y" * 10_000}
+    sync_value = build_value_sync(payload, "application/json")
+    async_value = await build_value(payload, "application/json", None)
+    _assert_values_equal(sync_value, async_value)
+    assert sync_value.WhichOneof("repr") == "blob"
+
+
+async def test_build_value_sync_matches_async_above_blob_cap():
+    small_cap = 16
+    payload = {"data": "a" * 100}
+    sync_value = build_value_sync(payload, "application/json", blob_cap_bytes=small_cap)
+    async_value = await build_value(payload, "application/json", None, blob_cap_bytes=small_cap)
+    _assert_values_equal(sync_value, async_value)
+    assert sync_value.capture_incomplete is True
+    assert sync_value.WhichOneof("repr") is None
+
+
+async def test_build_value_sync_matches_async_non_bytes_payload_with_non_json_media_type_raises():
+    with pytest.raises(TypeError):
+        build_value_sync({"not": "bytes"}, "text/plain")
+    with pytest.raises(TypeError):
+        await build_value({"not": "bytes"}, "text/plain", None)
+
+
+def test_build_value_sync_has_no_store_parameter():
+    import inspect
+
+    sig = inspect.signature(build_value_sync)
+    assert "store" not in sig.parameters
+
+
+def test_build_value_sync_default_cap_matches_canonical_constant():
+    import inspect
+
+    sig = inspect.signature(build_value_sync)
+    assert sig.parameters["blob_cap_bytes"].default == canonical.BLOB_CAP_BYTES
+
+
+def test_build_value_sync_is_not_a_coroutine_function():
+    import inspect
+
+    # Regression guard for the rule-12 defect: this must be a plain sync
+    # function callable from inside a running event loop without asyncio.run.
+    assert not inspect.iscoroutinefunction(build_value_sync)

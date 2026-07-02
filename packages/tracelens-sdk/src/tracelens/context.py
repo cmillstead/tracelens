@@ -38,6 +38,30 @@ def _next_seq_for_actor(actor_id: str) -> int:
         return _SEQ_COUNTERS[actor_id]
 
 
+# ---------------------------------------------------------------------------
+# Per-trace, per-boundary invocation_index counter (SPEC_2 §7.2: BoundaryCall
+# .invocation_index is "the nth START of this boundary in trace — the ledger
+# key"). Keyed by (trace_id, boundary_id) so concurrent traces never share
+# counters; guarded by its own lock since it's read/incremented from whatever
+# thread/task calls a typed helper or `step()`, same as the seq counters above.
+# ---------------------------------------------------------------------------
+_INVOCATION_LOCK = Lock()
+_INVOCATION_COUNTERS: dict[tuple[str, str], int] = defaultdict(int)
+
+
+def next_invocation_index(boundary_id: str, trace_id: str | None = None) -> int:
+    """Next 0-based invocation_index for `boundary_id` within `trace_id`
+    (defaults to the current context's trace_id). This is the ledger key
+    replay uses to match a specific call among repeated invocations of the
+    same boundary within one trace (SPEC_2 §7.2)."""
+    resolved_trace_id = trace_id if trace_id is not None else get_context().trace_id
+    key = (resolved_trace_id or "", boundary_id)
+    with _INVOCATION_LOCK:
+        index = _INVOCATION_COUNTERS[key]
+        _INVOCATION_COUNTERS[key] += 1
+        return index
+
+
 @dataclass
 class SpanFrame:
     """One entry in the span stack."""
