@@ -16,6 +16,15 @@ Known polish items (do NOT lose):
 - [ ] uncaptured_nondeterminism + unsynced_concurrent_writes facts wired but never set
       (need detection signals; SPEC_2 §7.5/A-R1.6)
 
+Groundwork already committed for S1.5+ (do not reinvent; extend):
+- ui/src/theme/tokens.css (normative), ui/src/lib/api-types.ts,
+  ui/src/components/Timeline.contract.md, ui/README.md (scaffold commands)
+- search/tql.lark (validated grammar) + search/fields.py whitelist (S1.7)
+- tracelens_adapters/base.py contract + openai skeleton + scripts/golden.py +
+  docs/adapters.md (S1.6)
+- tracelens_sandbox/contracts.py (LedgerKey [DECISION R1], policies, Divergence,
+  VerifyReport, ESB constants), rca/finding.py registry, diff/report.py (S2/S3)
+
 S1.5 items (reading list: SPEC_6 §21 + SPEC_4 §14; see docs/spec/MASTER_SPEC.md):
 - [ ] Vite + React 18 + TS scaffold under ui/, built bundle served by FastAPI at /
 - [ ] Design tokens + dark/light themes per SPEC_6 §21.1

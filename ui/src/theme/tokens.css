@@ -1,0 +1,32 @@
+/* TraceLens design tokens — SPEC_6 §21.1. NORMATIVE: components use ONLY these
+   variables; hardcoded colors in components are lint errors (add stylelint rule). */
+:root {
+  /* neutrals (zinc) */
+  --bg: #09090b; --bg-raised: #18181b; --bg-overlay: #27272a;
+  --border: #27272a; --border-strong: #3f3f46;
+  --text: #e4e4e7; --text-dim: #a1a1aa; --text-faint: #52525b;
+  /* accent + semantics */
+  --accent: #6366f1;            /* indigo-500 */
+  --success: #10b981; --failure: #f43f5e; --warning: #f59e0b;
+  --replay: #8b5cf6;            /* violet — replay/experiment surfaces */
+  --ledger-served: #64748b;     /* slate — hatched fills */
+  /* span classes — used identically in timeline, tree, diff, chips (SPEC_6 §21.1) */
+  --span-model: #6366f1; --span-tool: #06b6d4; --span-retrieval: #14b8a6;
+  --span-router: #f97316; --span-validation: #f59e0b; --span-memory: #a855f7;
+  --span-cache: #84cc16; --span-state: #64748b; --span-input: #ec4899;
+  --span-error: #f43f5e; --span-step: #71717a;
+  /* score bands */
+  --band-sound: #10b981; --band-partial: #f59e0b;
+  --band-experiment: #f43f5e; --band-observe: #52525b;
+  /* type + spacing */
+  --font-ui: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --text-base: 13px; --space: 4px; --radius: 6px;
+  --transition: 120ms ease-out;
+}
+[data-theme="light"] {
+  --bg: #fafafa; --bg-raised: #ffffff; --bg-overlay: #f4f4f5;
+  --border: #e4e4e7; --border-strong: #d4d4d8;
+  --text: #18181b; --text-dim: #52525b; --text-faint: #a1a1aa;
+  /* span/semantic colors stay identical across themes for recognition memory */
+}
