@@ -1,0 +1,28 @@
+{
+  "_meta": {
+    "updated": "2026-07-02",
+    "note": "prices drift; override via pricing_overrides config — see SPEC_3"
+  },
+  "anthropic": {
+    "claude-sonnet-4-5": {"input": 3.0, "output": 15.0, "cached_input": 0.3},
+    "claude-opus-4-8": {"input": 15.0, "output": 75.0, "cached_input": 1.5},
+    "claude-haiku-4-5": {"input": 0.8, "output": 4.0, "cached_input": 0.08},
+    "claude-fable-5": {"input": 1.0, "output": 5.0, "cached_input": 0.1}
+  },
+  "openai": {
+    "gpt-4o": {"input": 2.5, "output": 10.0, "cached_input": 1.25},
+    "gpt-4o-mini": {"input": 0.15, "output": 0.6, "cached_input": 0.075},
+    "gpt-4.1": {"input": 2.0, "output": 8.0, "cached_input": 0.5},
+    "o3": {"input": 2.0, "output": 8.0, "cached_input": 0.5}
+  },
+  "google": {
+    "gemini-2.5-pro": {"input": 1.25, "output": 10.0, "cached_input": 0.31},
+    "gemini-2.5-flash": {"input": 0.3, "output": 2.5, "cached_input": 0.075}
+  },
+  "ollama": {
+    "*": {"input": 0.0, "output": 0.0, "cached_input": 0.0}
+  },
+  "vllm": {
+    "*": {"input": 0.0, "output": 0.0, "cached_input": 0.0}
+  }
+}

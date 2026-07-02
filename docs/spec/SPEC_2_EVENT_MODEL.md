@@ -95,7 +95,7 @@ Value { repr: inline bytes | BlobRef{digest, size, preview_1kib};
 DataRef { event_id, field_path (JSONPath), transform ∈ identity|template:<hash>|slice|json-path|tostring|unknown }
 ```
 
-JSON canonicalized per RFC 8785 before hashing; binary hashed raw; ≥ 4 KiB → CAS. Record mode never truncates; a value beyond the 128 MiB cap marks `capture_incomplete=true` (named score deduction). Redaction holes are recorded so replay knows they're deliberate.
+JSON canonicalized per RFC 8785 before hashing; binary hashed raw; ≥ 4 KiB → CAS. Record mode never truncates; a value beyond the 128 MiB cap marks `capture_incomplete=true` (named score deduction). **[DECISION]** "beyond" is strict: a value exactly at the cap is still captured; only size > cap triggers `capture_incomplete` (boundary settled during S1.2). Redaction holes are recorded so replay knows they're deliberate.
 
 ### 7.4 Dataflow provenance
 

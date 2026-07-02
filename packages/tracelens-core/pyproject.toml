@@ -10,3 +10,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tracelens_core"]
+artifacts = ["src/tracelens_core/pricing.json"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/tracelens_core/pricing.json"]
