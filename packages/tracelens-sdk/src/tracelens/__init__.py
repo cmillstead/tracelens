@@ -207,16 +207,16 @@ def _emit_body(
     # never raises.
     record._on_event_built(event)
 
-    # S1.3 part c retroactive record (SPEC_3 §9.4): while a trace is buffering
-    # (config.mode == "observe" with record_triggers active), route every
-    # event EXCEPT workflow_start/workflow_end into the in-memory retro
-    # buffer instead of the live Client queue — those two always ship live at
-    # OBSERVE fidelity immediately (see `workflow()`'s wiring for why).
-    if (
-        body_case not in ("workflow_start", "workflow_end")
-        and event.trace_id
-        and retro.is_buffering(event.trace_id)
-    ):
+    # S1.3 part c retroactive record (SPEC_3 §9.4), fixed per C2 (A-R2.1's
+    # sibling critical finding, A-R2 review): while a trace is buffering
+    # (config.mode == "observe" with record_triggers active), route EVERY
+    # event -- including workflow_start/workflow_end -- into the in-memory
+    # retro buffer instead of the live Client queue. Nothing ships live at
+    # construction time for a buffering trace; `workflow()`'s finally block
+    # decides at flush time whether the whole buffer (lifecycle events
+    # included) ships as RECORD, or only the lifecycle events re-ship at
+    # OBSERVE (see retro.py's module docstring for the full design).
+    if event.trace_id and retro.is_buffering(event.trace_id):
         retro.buffer_event(event.trace_id, event)
         return event
 
@@ -421,27 +421,16 @@ def workflow(
         if error_detail is not None:
             result.error.CopyFrom(error_detail)
 
-        # S1.3 part c retroactive record finalization (SPEC_3 §9.4): decide
-        # BEFORE workflow_end ships (workflow_end itself always ships live at
-        # OBSERVE fidelity — `_emit_body`'s retro routing explicitly excludes
-        # workflow_start/workflow_end). On flush-True, fix up every buffered
-        # event's capture_mode to RECORD (they were built while ambient
-        # config.mode was "observe", hence currently tagged OBSERVE) and hand
-        # each to the Client's normal queue path. On flush-False, discard
-        # silently — the workflow_start/workflow_end events already shipped
-        # live at OBSERVE fidelity, serving as the "observe-fidelity summary
-        # events" with no separate synthesis needed.
-        if retro_buffering and trace_id is not None:
-            should_flush = retro.end_trace(trace_id, failed=(status == "failure"), config=cfg)
-            if should_flush:
-                for buffered_event in retro.take_buffered(trace_id):
-                    buffered_event.capture_mode = tlp_pb2.RECORD
-                    client = _client
-                    if client is not None:
-                        client.emit(buffered_event)
-            else:
-                retro.discard(trace_id)
-
+        # S1.3 part c retroactive record (SPEC_3 §9.4), C2 fix: workflow_end
+        # is emitted via `_emit_body` FIRST, same as every other event -- if
+        # the trace is still buffering, `_emit_body` routes it into the
+        # buffer instead of shipping it live (no more special-casing). ONLY
+        # after workflow_end has joined the buffer do we decide whether to
+        # flush the whole thing as RECORD or discard it (re-shipping just the
+        # lifecycle bookends at OBSERVE) -- this guarantees workflow_end is
+        # ALWAYS part of whichever fate the rest of the trace gets, so a
+        # triggered flush never leaves it stranded at OBSERVE (the bug C2
+        # fixes) and a discard still gets a summary event pair emitted below.
         _emit_body(
             "workflow_end",
             tlp_pb2.WorkflowEnd(result=result),
@@ -449,6 +438,36 @@ def workflow(
             attributes=dict(handle._metrics) if handle._metrics else None,
             session_id=session_id,
         )
+
+        if retro_buffering and trace_id is not None:
+            should_flush = retro.end_trace(trace_id, failed=(status == "failure"), config=cfg)
+            buffered_events = retro.take_buffered(trace_id)
+            if should_flush:
+                # Every buffered event -- including workflow_start and
+                # workflow_end -- was built while ambient config.mode was
+                # "observe" (hence currently tagged OBSERVE); fix all of them
+                # up to RECORD before shipping, in buffer order (which
+                # already preserves workflow_start-first / workflow_end-last,
+                # since that's construction order). Nothing from a triggered
+                # trace ships as OBSERVE.
+                client = _client
+                for buffered_event in buffered_events:
+                    buffered_event.capture_mode = tlp_pb2.RECORD
+                    if client is not None:
+                        client.emit(buffered_event)
+            else:
+                # No trigger: everything buffered is discarded EXCEPT the
+                # workflow_start/workflow_end lifecycle bookends, which
+                # re-ship at their original OBSERVE fidelity -- this is what
+                # gives an untriggered observe+trigger trace at least a
+                # summary in the UI, matching the pre-C2-fix behavior for the
+                # no-trigger path (see test_success_with_no_trigger_discards_
+                # buffered_events).
+                client = _client
+                if client is not None:
+                    for lifecycle_event in retro.filter_lifecycle_only(buffered_events):
+                        client.emit(lifecycle_event)
+
         context.pop_span(span_token)
         context.reset_context(ctx_token)
 

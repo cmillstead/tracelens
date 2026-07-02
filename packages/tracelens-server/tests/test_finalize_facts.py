@@ -200,3 +200,89 @@ def test_streaming_uncaptured_false_when_not_streaming():
     event = make_event(lamport=1, body_type="model_request", stream=False)
     facts = extract_facts([event])
     assert facts.streaming_uncaptured is False
+
+
+# ---------------------------------------------------------------------------
+# C2 regression, part 2 (SDK retro-record fix): feed the RECORD-fidelity event
+# set a triggered retro-record flush now produces (workflow_start, step_start,
+# step_end, workflow_end -- ALL capture_mode=RECORD, since the C2 fix rewrites
+# the entire buffered trace to RECORD on flush, lifecycle events included)
+# through finalize's fact extraction + scoring and assert the trace is no
+# longer zeroed out.
+#
+# Design note: tracelens-server does not depend on tracelens-sdk (checked
+# pyproject.toml for both packages: tracelens-sdk depends only on
+# tracelens-core; tracelens-server depends only on tracelens-core; neither
+# depends on the other), and tracelens-sdk's tests already own the SDK-level
+# regression (test_sdk_retro.py's
+# test_failure_trigger_flushes_the_whole_trace_as_record_fidelity_including_
+# lifecycle). So rather than importing the SDK here (wrong dependency
+# direction for a test-only need), this test constructs the event shape the
+# SDK would produce directly via the existing `helpers.make_event` -- the
+# same approach test_finalize_facts.py already uses everywhere else in this
+# file -- with capture_mode=RECORD throughout, matching what a triggered
+# retro flush now ships.
+# ---------------------------------------------------------------------------
+
+
+def test_c2_fully_record_trace_is_not_zeroed_and_has_start_checkpoint():
+    from tracelens_core import score as score_mod
+
+    trace_id = "trc-c2-retro-flush"
+    workflow_start = make_event(
+        trace_id=trace_id, lamport=1, body_type="workflow_start", capture_mode=tlp_pb2.RECORD
+    )
+    workflow_start.workflow_start.start_checkpoint_id = "ckpt-c2"
+    events = [
+        workflow_start,
+        make_event(
+            trace_id=trace_id,
+            lamport=2,
+            body_type="checkpoint",
+            checkpoint_id="ckpt-c2",
+            capture_mode=tlp_pb2.RECORD,
+        ),
+        make_event(
+            trace_id=trace_id, lamport=3, body_type="step_start", capture_mode=tlp_pb2.RECORD
+        ),
+        make_event(trace_id=trace_id, lamport=4, body_type="step_end", capture_mode=tlp_pb2.RECORD),
+        make_event(
+            trace_id=trace_id, lamport=5, body_type="workflow_end", capture_mode=tlp_pb2.RECORD
+        ),
+    ]
+
+    facts = extract_facts(events)
+    assert facts.any_observe_mode is False
+    assert facts.has_start_checkpoint is True
+
+    score, band, _ = score_mod.compute(facts)
+    assert score > 0
+    assert band != score_mod.BAND_OBSERVE
+
+
+def test_c2_single_observe_event_anywhere_zeroes_the_score():
+    """Sanity converse: the C2 fix depends on NO event in the flushed set
+    staying OBSERVE. If even one (e.g. a workflow_start that failed to get
+    rewritten) is left at OBSERVE, the trace is correctly zeroed -- this
+    guards against a regression where the rewrite is silently incomplete."""
+    from tracelens_core import score as score_mod
+
+    trace_id = "trc-c2-one-observe-leftover"
+    events = [
+        make_event(
+            trace_id=trace_id, lamport=1, body_type="workflow_start", capture_mode=tlp_pb2.OBSERVE
+        ),
+        make_event(
+            trace_id=trace_id, lamport=2, body_type="step_start", capture_mode=tlp_pb2.RECORD
+        ),
+        make_event(trace_id=trace_id, lamport=3, body_type="step_end", capture_mode=tlp_pb2.RECORD),
+        make_event(
+            trace_id=trace_id, lamport=4, body_type="workflow_end", capture_mode=tlp_pb2.RECORD
+        ),
+    ]
+
+    facts = extract_facts(events)
+    assert facts.any_observe_mode is True
+    score, band, _ = score_mod.compute(facts)
+    assert score == 0
+    assert band == score_mod.BAND_OBSERVE

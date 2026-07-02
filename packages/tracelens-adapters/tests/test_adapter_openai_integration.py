@@ -240,8 +240,185 @@ def test_non_streaming_call_emits_full_field_accurate_sequence():
         assert resp.provider_response_id == "chatcmpl-abc123"
         assert resp.snapshot_unavailable_reason == ""
         assert events[2].phase == tlp_pb2.END
+
+        # M1: ModelRequest and ModelResponse for this ONE call share a span_id.
+        assert events[1].span_id == events[2].span_id
     finally:
         adapter.uninstall()
+
+
+# ---------------------------------------------------------------------------
+# M1 fix: ModelRequest (START) and ModelResponse/ModelStreamChunk (POINT/END)
+# for one create() call share ONE span_id, parented under whatever span was
+# active when create() was invoked.
+# ---------------------------------------------------------------------------
+
+
+def test_non_streaming_call_shares_span_id_and_parents_under_enclosing_step():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording()
+    FakeCompletions.next_response = _make_response()
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.Completions()
+
+        with tracelens.step("outer-step") as step_handle:
+            step_span_id = tracelens.current_span_id()
+            client.create(model="gpt-4o", messages=[{"role": "user", "content": "hi"}])
+            step_handle.set_output("ok")
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+
+        req = _find_events(events, "model_request")[0]
+        resp = _find_events(events, "model_response")[0]
+
+        assert req.span_id == resp.span_id
+        assert req.span_id != step_span_id
+        assert req.parent_span_id == step_span_id
+        assert resp.parent_span_id == step_span_id
+
+        # The enclosing step's own span_id must be shared across its
+        # step_start/step_end pair too (sanity: this isn't a fluke of a
+        # single-event span).
+        step_start = _find_events(events, "step_start")[0]
+        step_end = _find_events(events, "step_end")[0]
+        assert step_start.span_id == step_span_id
+        assert step_end.span_id == step_span_id
+    finally:
+        adapter.uninstall()
+
+
+def test_streaming_call_shares_span_id_across_request_chunks_and_response():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording()
+
+    def chunk(content=None, finish_reason=None, model=None):
+        delta = SimpleNamespace(content=content, tool_calls=None)
+        choice = SimpleNamespace(delta=delta, finish_reason=finish_reason)
+        return SimpleNamespace(id="chatcmpl-stream-m1", model=model, choices=[choice], usage=None)
+
+    FakeCompletions.next_stream_chunks = [
+        chunk(content="Hello", model="gpt-4o-2024-08-06"),
+        chunk(content=" there"),
+        chunk(content=" world"),
+        chunk(finish_reason="stop"),
+    ]
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.Completions()
+
+        with tracelens.step("outer-streaming-step") as step_handle:
+            step_span_id = tracelens.current_span_id()
+            stream = client.create(model="gpt-4o", messages=[], stream=True)
+            collected = list(stream)
+            step_handle.set_output("ok")
+        assert len(collected) == 4
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+
+        req = _find_events(events, "model_request")[0]
+        resp = _find_events(events, "model_response")[0]
+        chunk_events = _find_events(events, "model_stream_chunk")
+        # StreamAccumulator coalesces chunks within its time/size window
+        # (SPEC_3 §11); a fast synchronous test may see them merged into
+        # fewer wire events than were fed in, so assert only what M1 cares
+        # about: at least one chunk event, all sharing the call's span_id.
+        assert len(chunk_events) >= 1
+
+        assert req.parent_span_id == step_span_id
+        assert resp.span_id == req.span_id
+        assert resp.parent_span_id == step_span_id
+        for chunk_event in chunk_events:
+            assert chunk_event.span_id == req.span_id
+            assert chunk_event.parent_span_id == step_span_id
+    finally:
+        adapter.uninstall()
+
+
+@pytest.mark.asyncio
+async def test_async_streaming_call_shares_span_id_across_request_chunks_and_response():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording()
+
+    class FakeAsyncStream:
+        def __init__(self, chunks):
+            self._chunks = iter(chunks)
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            try:
+                return next(self._chunks)
+            except StopIteration as exc:
+                raise StopAsyncIteration from exc
+
+    def chunk(content=None, finish_reason=None, model=None):
+        delta = SimpleNamespace(content=content, tool_calls=None)
+        choice = SimpleNamespace(delta=delta, finish_reason=finish_reason)
+        return SimpleNamespace(id="chatcmpl-astream-m1", model=model, choices=[choice], usage=None)
+
+    async def fake_async_create(self, **kwargs):
+        FakeAsyncCompletions.calls.append(kwargs)
+        return FakeAsyncStream(
+            [
+                chunk(content="Hi", model="gpt-4o-2024-08-06"),
+                chunk(content=" async"),
+                chunk(finish_reason="stop"),
+            ]
+        )
+
+    original_create = FakeAsyncCompletions.create
+    FakeAsyncCompletions.create = fake_async_create
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.AsyncCompletions()
+
+        with tracelens.step("outer-async-streaming-step") as step_handle:
+            step_span_id = tracelens.current_span_id()
+            stream = await client.create(model="gpt-4o", messages=[], stream=True)
+            collected = [c async for c in stream]
+            step_handle.set_output("ok")
+        assert len(collected) == 3
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+
+        req = _find_events(events, "model_request")[0]
+        resp = _find_events(events, "model_response")[0]
+        chunk_events = _find_events(events, "model_stream_chunk")
+        # See the sync streaming test above: StreamAccumulator may coalesce
+        # chunks in a fast synchronous run; M1 only cares about span sharing.
+        assert len(chunk_events) >= 1
+
+        assert resp.span_id == req.span_id
+        assert req.parent_span_id == step_span_id
+        assert resp.parent_span_id == step_span_id
+        for chunk_event in chunk_events:
+            assert chunk_event.span_id == req.span_id
+    finally:
+        adapter.uninstall()
+        FakeAsyncCompletions.create = original_create
 
 
 def test_non_streaming_call_with_tool_calls():

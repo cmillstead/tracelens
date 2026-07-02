@@ -219,6 +219,37 @@ class SQLiteTraceStore:
             events.append(event)
         return events
 
+    async def project_references_digest(self, project: str, digest: bytes) -> bool:
+        """A-R2.2 (C3 fix) support: does ANY event in `project` reference
+        `digest` -- as a `Value.digest`, a `Value.blob.digest` (BlobRef), or a
+        `CheckpointRef.cas_digest`? This is the access-control check backing
+        the project-scoped blob GET route (tracelens_server.cas.router):
+        "authorization requires the digest to be referenced by an
+        event/checkpoint/bundle within a project the caller can read."
+
+        Not part of the `TraceStore` Protocol (interfaces.py) -- this is a
+        CAS-access-control-specific helper, not a general trace-storage
+        contract method, so it's added directly here rather than widening the
+        cross-backend interface for a single local-correctness need.
+
+        Implementation: a straightforward scan of every event body_type='body'
+        BLOB for this project (fine for a local, non-cloud correctness-first
+        fix per the task brief -- there is no project_id column on the global
+        `blobs` table to index this by directly, and CAS dedup is
+        deliberately global while scoping is an access-control property, not
+        a storage property, per A-R2.2). Stops at the first match.
+        """
+        cursor = await self._conn.execute(
+            "SELECT body FROM events WHERE project_id = ?",
+            (project,),
+        )
+        async for row in cursor:
+            event = tlp_pb2.Event()
+            event.ParseFromString(row["body"])
+            if _event_references_digest(event, digest):
+                return True
+        return False
+
     async def list_traces(
         self,
         project: str,
@@ -436,3 +467,53 @@ def _encode_cursor(started_at: str, trace_id: str) -> str:
 def _decode_cursor(cursor: str) -> tuple[str, str]:
     started_at, _, trace_id = cursor.partition("\x1f")
     return started_at, trace_id
+
+
+# ---------------------------------------------------------------------------
+# A-R2.2 (C3 fix) support: generic recursive protobuf walk to answer "does
+# this event reference this CAS digest anywhere?" -- checks every `Value`
+# (both `.digest`, always present, and `.blob.digest` when the repr is a
+# BlobRef) and every `CheckpointRef.cas_digest` reachable from the event,
+# regardless of which oneof body case or how deeply nested. Generic-by-type
+# (keyed on message name, not a hardcoded list of body cases) so it can't
+# silently miss a Value tucked inside a message shape nobody thought to list.
+# ---------------------------------------------------------------------------
+
+
+def _event_references_digest(event: tlp_pb2.Event, digest: bytes) -> bool:
+    return _message_references_digest(event, digest)
+
+
+def _message_references_digest(msg: Any, digest: bytes) -> bool:
+    descriptor = msg.DESCRIPTOR
+    type_name = descriptor.name
+
+    if type_name == "Value":
+        if msg.digest == digest:
+            return True
+        if msg.WhichOneof("repr") == "blob" and msg.blob.digest == digest:
+            return True
+    elif type_name == "BlobRef":
+        if msg.digest == digest:
+            return True
+    elif type_name == "CheckpointRef":
+        if msg.cas_digest == digest:
+            return True
+
+    for field, value in msg.ListFields():
+        if field.type != field.TYPE_MESSAGE:
+            continue
+        if field.is_repeated:
+            if field.message_type.GetOptions().map_entry:
+                # protobuf map<K, MessageV>: iterate values only.
+                for v in value.values():
+                    if hasattr(v, "DESCRIPTOR") and _message_references_digest(v, digest):
+                        return True
+            else:
+                for item in value:
+                    if _message_references_digest(item, digest):
+                        return True
+        else:
+            if _message_references_digest(value, digest):
+                return True
+    return False

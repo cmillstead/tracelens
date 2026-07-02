@@ -106,15 +106,38 @@ async def test_blob_payload_uploaded_to_store_with_preview(store):
     assert await store.has(value.blob.digest) is True
 
 
-async def test_blob_payload_without_store_still_produces_blobref(store=None):
+async def test_blob_sized_payload_without_store_is_inlined_not_blobref():
+    # A-R2.1: store-less CAS-eligible content (>= CAS_THRESHOLD_BYTES, <=
+    # WIRE_SAFE_INLINE_BYTES) must be inlined in full, never represented as a
+    # BlobRef nothing was ever uploaded for.
     payload = {"data": "z" * 10_000}
     canonical_bytes = canonical.canonicalize(payload)
+    assert canonical.CAS_THRESHOLD_BYTES <= len(canonical_bytes) <= canonical.WIRE_SAFE_INLINE_BYTES
 
     value = await build_value(payload, "application/json", None)
 
-    assert value.WhichOneof("repr") == "blob"
-    assert value.blob.digest == canonical.digest(canonical_bytes)
-    assert value.blob.size_bytes == len(canonical_bytes)
+    assert value.WhichOneof("repr") == "inline"
+    assert value.inline == canonical_bytes
+    assert value.digest == canonical.digest(canonical_bytes)
+    assert value.size_bytes == len(canonical_bytes)
+    assert value.capture_incomplete is False
+
+
+async def test_payload_above_wire_safe_inline_without_store_is_capture_incomplete():
+    # A-R2.1: content above WIRE_SAFE_INLINE_BYTES (but still <= blob_cap_bytes)
+    # with no store to upload to becomes capture_incomplete -- an honest hole,
+    # never a dangling BlobRef. Digest+size_bytes are still recorded (rule 6).
+    payload = {"data": "q" * (canonical.WIRE_SAFE_INLINE_BYTES + 1_000)}
+    canonical_bytes = canonical.canonicalize(payload)
+    assert len(canonical_bytes) > canonical.WIRE_SAFE_INLINE_BYTES
+    assert len(canonical_bytes) <= canonical.BLOB_CAP_BYTES
+
+    value = await build_value(payload, "application/json", None)
+
+    assert value.capture_incomplete is True
+    assert value.WhichOneof("repr") is None
+    assert value.digest == canonical.digest(canonical_bytes)
+    assert value.size_bytes == len(canonical_bytes)
 
 
 async def test_capture_incomplete_beyond_cap_no_content_but_digest_and_size_set(store):
@@ -191,11 +214,24 @@ async def test_build_value_sync_matches_async_for_bytes_payload():
 
 
 async def test_build_value_sync_matches_async_above_cas_threshold():
+    # A-R2.1: without a store, CAS-eligible-sized content (still <=
+    # WIRE_SAFE_INLINE_BYTES here) is inlined, not a BlobRef.
     payload = {"data": "y" * 10_000}
     sync_value = build_value_sync(payload, "application/json")
     async_value = await build_value(payload, "application/json", None)
     _assert_values_equal(sync_value, async_value)
-    assert sync_value.WhichOneof("repr") == "blob"
+    assert sync_value.WhichOneof("repr") == "inline"
+
+
+async def test_build_value_sync_matches_async_above_wire_safe_inline_limit():
+    # A-R2.1: without a store, content above WIRE_SAFE_INLINE_BYTES (but still
+    # <= blob_cap_bytes) is capture_incomplete for both sync and async(None).
+    payload = {"data": "q" * (canonical.WIRE_SAFE_INLINE_BYTES + 1_000)}
+    sync_value = build_value_sync(payload, "application/json")
+    async_value = await build_value(payload, "application/json", None)
+    _assert_values_equal(sync_value, async_value)
+    assert sync_value.capture_incomplete is True
+    assert sync_value.WhichOneof("repr") is None
 
 
 async def test_build_value_sync_matches_async_above_blob_cap():
@@ -235,3 +271,58 @@ def test_build_value_sync_is_not_a_coroutine_function():
     # Regression guard for the rule-12 defect: this must be a plain sync
     # function callable from inside a running event loop without asyncio.run.
     assert not inspect.iscoroutinefunction(build_value_sync)
+
+
+# ---------------------------------------------------------------------------
+# A-R2.1 conformance test: no Value ever carries a BlobRef whose digest wasn't
+# stored. Parametrized over both the with-store and store-less paths, across
+# several payload sizes (small, at CAS_THRESHOLD_BYTES, at the
+# WIRE_SAFE_INLINE_BYTES boundary, large, and over blob_cap). For the
+# store-less path, this is a structural guarantee (build_value_sync/
+# build_value(store=None) must never produce a "blob" repr at all); for the
+# with-store path, every produced BlobRef's digest must actually be present
+# in the store.
+# ---------------------------------------------------------------------------
+
+_CONFORMANCE_SIZE_CASES = {
+    "small": 10,
+    "at_cas_threshold": canonical.CAS_THRESHOLD_BYTES,
+    "at_wire_safe_inline_boundary": canonical.WIRE_SAFE_INLINE_BYTES,
+    "just_above_wire_safe_inline": canonical.WIRE_SAFE_INLINE_BYTES + 1,
+    "large": canonical.WIRE_SAFE_INLINE_BYTES * 4,
+    "over_blob_cap": None,  # special-cased below with a tiny blob_cap_bytes
+}
+
+
+def _payload_of_json_size(target_size: int) -> dict:
+    """Best-effort JSON payload whose canonicalized size is close to (>=)
+    `target_size` bytes -- exact byte-for-byte sizing isn't required by this
+    conformance test, only "definitely in this size bucket"."""
+    return {"data": "x" * target_size}
+
+
+@pytest.mark.parametrize("case_name", list(_CONFORMANCE_SIZE_CASES))
+async def test_no_dangling_blobref_without_store(store, case_name):
+    if case_name == "over_blob_cap":
+        payload = _payload_of_json_size(1_000)
+        small_cap = 16
+        value_no_store = build_value_sync(payload, "application/json", blob_cap_bytes=small_cap)
+        value_with_store = await build_value(
+            payload, "application/json", store, blob_cap_bytes=small_cap
+        )
+    else:
+        target = _CONFORMANCE_SIZE_CASES[case_name]
+        payload = _payload_of_json_size(target)
+        value_no_store = build_value_sync(payload, "application/json")
+        value_with_store = await build_value(payload, "application/json", store)
+
+    # Structural guarantee: the store-less path must NEVER produce a "blob" repr.
+    assert value_no_store.WhichOneof("repr") != "blob"
+    # digest/size_bytes are always set, regardless of routing (rule 6).
+    assert value_no_store.digest
+    assert value_no_store.size_bytes > 0
+
+    # With-store path: if it produced a BlobRef, that digest must actually be
+    # in the store (the conformance property this test exists to enforce).
+    if value_with_store.WhichOneof("repr") == "blob":
+        assert await store.has(value_with_store.blob.digest) is True

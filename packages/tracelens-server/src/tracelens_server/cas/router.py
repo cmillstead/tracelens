@@ -1,8 +1,15 @@
 """Blob CAS endpoints. Spec: SPEC_4 §12 (`PUT /v1/blobs/{sha256}`, "<=128 MiB,
-existence-check dedupe"), §14 (`GET /api/v2/projects/{p}/blobs/{sha256}` --
-this task implements the simpler non-project-scoped `GET /api/v2/blobs/{sha256}`
-per the S1.4-part-a task brief, which does not include project-scoped routing
-for reads yet) and `HEAD /v1/blobs/{sha256}` (existence probe).
+existence-check dedupe"), §14 (`GET /api/v2/projects/{p}/blobs/{sha256}`,
+project-scoped per A-R2.2) and `HEAD /v1/blobs/{sha256}` (existence probe).
+
+A-R2.2 (C3 fix): the unscoped `GET /api/v2/blobs/{sha256}` route is REMOVED.
+Blob reads are now `GET /api/v2/projects/{p}/blobs/{sha256}`, authorized by
+checking the digest is referenced by an event/checkpoint within `p`
+(`SQLiteTraceStore.project_references_digest`, storage/sqlite.py) -- "the CAS
+itself remains globally deduplicated INTERNALLY; scoping is an access-control
+property, not a storage property" (A-R2.2). PUT/HEAD `/v1/blobs/{sha256}`
+stay UNCHANGED and unscoped (ingest is unauthenticated/global by design
+locally).
 
 Error mapping (documented deviations, see ingest/errors.py module doc for the
 full rationale):
@@ -10,7 +17,11 @@ full rationale):
     HTTP 400 (reusing the "exceeds wire limit" code a THIRD way, alongside
     single-event and batch-level reuse in the ingest path).
   - digest mismatch on PUT (BlobStore.IntegrityError) -> TLP-4005, HTTP 400.
-  - GET for a missing digest -> TLP-4040, HTTP 404.
+  - GET for a digest not in CAS at all, OR in CAS but not referenced from
+    THIS project -> TLP-4040, HTTP 404 (both cases return the identical 404
+    body; a leaked digest that exists in another project's CAS entries must
+    not be distinguishable from "never uploaded" -- CLAUDE.md rule 9/A-R2.2
+    "a leaked digest must not be a read capability").
   - HEAD has no body per HTTP semantics; status code only (200/404).
 """
 
@@ -98,8 +109,8 @@ async def head_blob(sha256: str, request: Request) -> Response:
     return Response(status_code=404)
 
 
-@router.get("/api/v2/blobs/{sha256}")
-async def get_blob(sha256: str, request: Request):
+@router.get("/api/v2/projects/{project}/blobs/{sha256}")
+async def get_blob(project: str, sha256: str, request: Request):
     try:
         digest = bytes.fromhex(sha256)
     except ValueError:
@@ -109,6 +120,17 @@ async def get_blob(sha256: str, request: Request):
 
     blob_store = request.app.state.blob_store
     if not await blob_store.has(digest):
+        return JSONResponse(
+            status_code=404, content=error_body(TLP_4040, f"blob not found: {sha256}")
+        )
+
+    # A-R2.2: existing in CAS is necessary but not sufficient -- the digest
+    # must also be referenced from THIS project's events/checkpoints. Both
+    # "not in CAS at all" and "in CAS but not referenced from this project"
+    # return the identical 404 body (never distinguish a leaked digest that
+    # belongs to another project from one that was never uploaded anywhere).
+    store = request.app.state.store
+    if not await store.project_references_digest(project, digest):
         return JSONResponse(
             status_code=404, content=error_body(TLP_4040, f"blob not found: {sha256}")
         )

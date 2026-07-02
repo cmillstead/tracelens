@@ -9,14 +9,19 @@
  * Dependency-free and DOM-free: testable under `node --test`.
  */
 
+/** Wire-shaped input event. Field names are the server's preserved-field-name
+ * (snake_case) dialect per [DECISION R2] -- these mirror TlpEvent
+ * (api-types.ts), not this module's own internal camelCase `Span`/`Marker`
+ * model types below (which are a derived, TS-internal representation the
+ * wire dialect decision doesn't apply to). */
 export interface EventLike {
-  eventId: string;
-  spanId: string;
-  parentSpanId?: string;
-  actorId: string;
+  event_id: string;
+  span_id: string;
+  parent_span_id?: string;
+  actor_id: string;
   phase: "POINT" | "START" | "END";
-  wallTime: string; // RFC3339 — display/geometry only, never ordering
-  body: string; // oneof case name, e.g. "modelRequest", "toolEnd", "router"
+  wall_time: string; // RFC3339 — display/geometry only, never ordering
+  body: string; // oneof case name, e.g. "model_request", "tool_end", "router"
   status?: string; // extracted hot column when available
 }
 
@@ -24,19 +29,24 @@ export type SpanClass =
   | "model" | "tool" | "retrieval" | "router" | "validation" | "memory"
   | "cache" | "state" | "input" | "error" | "step";
 
+// [DECISION R2]: body case name STRING VALUES (what `EventLike.body` holds)
+// are the server's snake_case proto oneof case names -- e.g. "model_request",
+// not "modelRequest". `EventLike`'s own field names (eventId/spanId/...) stay
+// as this module's TS-level convention (see the interface above); only the
+// body-case-name strings this map is keyed on must match the wire dialect.
 const CLASS_OF_BODY: Record<string, SpanClass> = {
-  workflowStart: "step", workflowEnd: "step",
-  modelRequest: "model", modelResponse: "model", modelStreamChunk: "model",
-  toolStart: "tool", toolEnd: "tool",
-  retrievalStart: "retrieval", retrievalEnd: "retrieval",
-  memoryOp: "memory", stateChange: "state", cacheOp: "cache",
+  workflow_start: "step", workflow_end: "step",
+  model_request: "model", model_response: "model", model_stream_chunk: "model",
+  tool_start: "tool", tool_end: "tool",
+  retrieval_start: "retrieval", retrieval_end: "retrieval",
+  memory_op: "memory", state_change: "state", cache_op: "cache",
   router: "router", validation: "validation",
-  clockRead: "state", randomDraw: "state", uuidGen: "state", envRead: "state",
-  inputAwait: "input", input: "input",
-  stepStart: "step", stepEnd: "step",
+  clock_read: "state", random_draw: "state", uuid_gen: "state", env_read: "state",
+  input_await: "input", input: "input",
+  step_start: "step", step_end: "step",
   error: "error", log: "step", sync: "state",
-  checkpoint: "state", registerBoundary: "state",
-  uninstrumentedIo: "error", rawBody: "step",
+  checkpoint: "state", register_boundary: "state",
+  uninstrumented_io: "error", raw_body: "step",
 };
 
 export interface Marker {
@@ -85,33 +95,33 @@ export function buildTraceModel(events: EventLike[]): TraceModel {
   };
 
   const ensureSpan = (e: EventLike): Span => {
-    let s = spans.get(e.spanId);
+    let s = spans.get(e.span_id);
     if (!s) {
       s = {
-        spanId: e.spanId,
-        parentSpanId: e.parentSpanId ?? null,
+        spanId: e.span_id,
+        parentSpanId: e.parent_span_id ?? null,
         cls: CLASS_OF_BODY[e.body] ?? "step",
         name: e.body,
-        actorId: e.actorId,
+        actorId: e.actor_id,
         depth: 0,
         row: -1,
-        t0: ms(e.wallTime),
+        t0: ms(e.wall_time),
         t1: null,
         error: false,
         markers: [],
         children: [],
       };
-      spans.set(e.spanId, s);
+      spans.set(e.span_id, s);
       order.push(s);
     }
     return s;
   };
 
   for (const e of events) {
-    const t = ms(e.wallTime);
+    const t = ms(e.wall_time);
     if (t < tMin) tMin = t;
     if (t > tMax) tMax = t;
-    laneOf(e.actorId);
+    laneOf(e.actor_id);
 
     if (e.phase === "START") {
       const s = ensureSpan(e);
@@ -124,17 +134,17 @@ export function buildTraceModel(events: EventLike[]): TraceModel {
       if (e.status === "ERROR" || e.status === "TIMEOUT") s.error = true;
     } else {
       // POINT: a marker on its PARENT span's row; errors also flag the parent.
-      const parentId = e.parentSpanId;
+      const parentId = e.parent_span_id;
       const parent = parentId ? spans.get(parentId) : undefined;
       const marker: Marker = {
-        eventId: e.eventId,
+        eventId: e.event_id,
         t,
         cls: CLASS_OF_BODY[e.body] ?? "state",
         body: e.body,
       };
       if (parent) {
         parent.markers.push(marker);
-        if (e.body === "error" || e.body === "uninstrumentedIo") parent.error = true;
+        if (e.body === "error" || e.body === "uninstrumented_io") parent.error = true;
       } else {
         // POINT with no parent (or parent unseen): synthesize a zero-length
         // row so nothing is silently dropped (rule 6 spirit).

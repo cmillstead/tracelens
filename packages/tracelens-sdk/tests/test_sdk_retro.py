@@ -198,6 +198,40 @@ def test_failure_trigger_flushes_step_events_as_record_fidelity():
     assert step_start.capture_mode == tlp_pb2.RECORD
 
 
+def test_failure_trigger_flushes_the_whole_trace_as_record_fidelity_including_lifecycle():
+    """C2 regression test (NON-NEGOTIABLE per the task brief): on a triggered
+    flush, EVERY emitted event for the trace -- including workflow_start and
+    workflow_end -- must have capture_mode RECORD. Before the C2 fix,
+    workflow_start/workflow_end always shipped live at OBSERVE regardless of
+    the trigger outcome, which fails scoring (any_observe_mode -> score 0)
+    even though the rest of the trace was correctly flushed as RECORD."""
+    transport = _init_with_recording(mode="observe")  # default record_triggers=("failure",)
+
+    class Boom(RuntimeError):
+        pass
+
+    with pytest.raises(Boom):
+        with tracelens.workflow("wf-fails-fully"):
+            with tracelens.step("s1", input={"x": 1}) as s:
+                s.set_output("partial")
+            raise Boom("kaboom")
+
+    tracelens.flush(timeout_s=2.0)
+    events = transport.events()
+    cases = _body_cases(events)
+
+    assert "workflow_start" in cases
+    assert "workflow_end" in cases
+    assert "step_start" in cases
+    assert "step_end" in cases
+    assert len(events) > 0
+    for e in events:
+        assert e.capture_mode == tlp_pb2.RECORD, (
+            f"event with body {e.WhichOneof('body')!r} shipped at "
+            f"{tlp_pb2.CaptureMode.Name(e.capture_mode)}, not RECORD"
+        )
+
+
 def test_success_with_no_trigger_discards_buffered_events():
     transport = _init_with_recording(mode="observe")  # default record_triggers=("failure",)
 

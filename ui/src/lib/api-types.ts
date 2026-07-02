@@ -24,30 +24,36 @@ export interface ScoreResponse {
   checklist: (Deduction & { fix_hint: string })[];
 }
 
-/** proto3-JSON event envelope (lowerCamelCase per proto3 JSON mapping). */
+/** proto3-JSON event envelope, preserved-field-name (snake_case) dialect per
+ * [DECISION R2]: the server (tracelens_server.api.router._event_to_json) uses
+ * `MessageToDict(event, preserving_proto_field_name=True)`, which emits the
+ * .proto's own field/oneof-case names verbatim -- those are already
+ * snake_case (proto convention), not proto3-JSON's default lowerCamel
+ * mapping. This is THE dialect everywhere: API, spool, golden fixtures, UI
+ * types. lowerCamel proto3-JSON is not accepted. */
 export interface TlpEvent {
-  eventId: string; traceId: string; spanId: string; parentSpanId?: string;
-  actorId: string; projectId: string; sessionId?: string;
-  wallTime: string; lamport: string; seq: string;   // uint64 -> string in proto3-JSON
+  event_id: string; trace_id: string; span_id: string; parent_span_id?: string;
+  actor_id: string; project_id: string; session_id?: string;
+  wall_time: string; lamport: string; seq: string;   // uint64 -> string in proto3-JSON
   phase: "POINT" | "START" | "END";
-  determinism: string; effect: string; captureMode: "OBSERVE" | "RECORD";
+  determinism: string; effect: string; capture_mode: "OBSERVE" | "RECORD";
   attributes?: Record<string, { s?: string; n?: number; b?: boolean }>;
-  replay?: { replayOf?: string; sourceSpan?: string; servedFromLedger?: boolean };
-  // exactly one body key is present (proto oneof):
+  replay?: { replay_of?: string; source_span?: string; served_from_ledger?: boolean };
+  // exactly one body key is present (proto oneof), e.g. "model_request":
   [body: string]: unknown;
 }
 
 export const SPAN_CLASS_OF_BODY: Record<string, string> = {
-  workflowStart: "step", workflowEnd: "step",
-  modelRequest: "model", modelResponse: "model", modelStreamChunk: "model",
-  toolStart: "tool", toolEnd: "tool",
-  retrievalStart: "retrieval", retrievalEnd: "retrieval",
-  memoryOp: "memory", stateChange: "state", cacheOp: "cache",
+  workflow_start: "step", workflow_end: "step",
+  model_request: "model", model_response: "model", model_stream_chunk: "model",
+  tool_start: "tool", tool_end: "tool",
+  retrieval_start: "retrieval", retrieval_end: "retrieval",
+  memory_op: "memory", state_change: "state", cache_op: "cache",
   router: "router", validation: "validation",
-  clockRead: "state", randomDraw: "state", uuidGen: "state", envRead: "state",
-  inputAwait: "input", input: "input",
-  stepStart: "step", stepEnd: "step",
+  clock_read: "state", random_draw: "state", uuid_gen: "state", env_read: "state",
+  input_await: "input", input: "input",
+  step_start: "step", step_end: "step",
   error: "error", log: "step", sync: "state",
-  checkpoint: "state", registerBoundary: "state", uninstrumentedIo: "error",
-  rawBody: "step",
+  checkpoint: "state", register_boundary: "state", uninstrumented_io: "error",
+  raw_body: "step",
 };

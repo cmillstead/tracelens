@@ -384,14 +384,25 @@ class _TracedStreamIterator:
     real consumption, matching "adapters MUST emit chunks when the host app
     consumes deltas"). Emits the final ModelResponse, assembled from
     accumulated deltas, at iterator exhaustion (StopIteration) or on an
-    exception raised by the underlying stream."""
+    exception raised by the underlying stream.
 
-    def __init__(self, wrapped: Any, *, request_start_ms: float = 0.0) -> None:
+    M1 fix: `span_token` (from `context.push_span()`, taken out by the
+    `create()` wrapper BEFORE emitting ModelRequest) is threaded through here
+    so this iterator can pop it once the stream is truly done -- at
+    `_finalize`/`_finalize_error`, NOT when `create()` returns the iterator
+    object. This keeps ModelRequest/every ModelStreamChunk/ModelResponse for
+    ONE call sharing the same span_id, parented under whatever span was
+    active when `create()` was invoked, for the full lifetime of the call."""
+
+    def __init__(
+        self, wrapped: Any, *, request_start_ms: float = 0.0, span_token: Any = None
+    ) -> None:
         from tracelens_adapters.openai.mapping import StreamAccumulator
 
         self._wrapped = wrapped
         self._acc = StreamAccumulator(request_start_ms=request_start_ms)
         self._finalized = False
+        self._span_token = span_token
 
     def __iter__(self) -> _TracedStreamIterator:
         return self
@@ -434,6 +445,8 @@ class _TracedStreamIterator:
             _emit_model_response_from_fields(fields)
         except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
             logger.warning("tracelens openai adapter: stream finalization failed", exc_info=True)
+        finally:
+            _pop_span_safe(self._span_token)
 
     def _finalize_error(self, exc: BaseException) -> None:
         if self._finalized:
@@ -448,17 +461,36 @@ class _TracedStreamIterator:
             logger.warning(
                 "tracelens openai adapter: stream error finalization failed", exc_info=True
             )
+        finally:
+            _pop_span_safe(self._span_token)
+
+
+def _pop_span_safe(span_token: Any) -> None:
+    """Pop a pushed span token, never raising into the host (CLAUDE.md rule
+    12) even if the token is None (e.g. the push itself failed) or popping
+    fails for some other reason (context already unwound some other way)."""
+    if span_token is None:
+        return
+    try:
+        from tracelens import context
+
+        context.pop_span(span_token)
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: span pop failed", exc_info=True)
 
 
 class _TracedAsyncStreamIterator:
     """Async counterpart to `_TracedStreamIterator`."""
 
-    def __init__(self, wrapped: Any, *, request_start_ms: float = 0.0) -> None:
+    def __init__(
+        self, wrapped: Any, *, request_start_ms: float = 0.0, span_token: Any = None
+    ) -> None:
         from tracelens_adapters.openai.mapping import StreamAccumulator
 
         self._wrapped = wrapped
         self._acc = StreamAccumulator(request_start_ms=request_start_ms)
         self._finalized = False
+        self._span_token = span_token
 
     def __aiter__(self) -> _TracedAsyncStreamIterator:
         return self
@@ -490,6 +522,22 @@ class _TracedAsyncStreamIterator:
 # ---------------------------------------------------------------------------
 
 
+def _push_span_safe() -> Any:
+    """Push a span for ONE `create()` call (M1 fix), mirroring `step()`'s use
+    of `context.push_span()`/`context.pop_span()` in tracelens/__init__.py:
+    ModelRequest/ModelResponse/ModelStreamChunk for this call all share this
+    span_id, parented under whatever span was active when `create()` was
+    invoked. Never raises into the host (rule 12); returns None if the push
+    itself fails, which `_pop_span_safe` already tolerates."""
+    try:
+        from tracelens import context
+
+        return context.push_span()
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: span push failed", exc_info=True)
+        return None
+
+
 def _wrap_create_sync(orig_create: Any) -> Any:
     import functools
 
@@ -497,6 +545,10 @@ def _wrap_create_sync(orig_create: Any) -> Any:
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         request_dict = _safe_build_request(args, kwargs)
         stream_requested = bool(kwargs.get("stream", False))
+
+        # M1 fix: push the span BEFORE emitting ModelRequest so it and every
+        # ModelResponse/ModelStreamChunk for this call share one span_id.
+        span_token = _push_span_safe()
 
         _safe_emit_request(request_dict)
 
@@ -507,13 +559,23 @@ def _wrap_create_sync(orig_create: Any) -> Any:
             with audit.boundary_active():
                 response = orig_create(self, *args, **kwargs)
         except Exception as exc:
-            _safe_emit_error(exc)
+            try:
+                _safe_emit_error(exc)
+            finally:
+                _pop_span_safe(span_token)
             raise
 
         if stream_requested:
-            return _TracedStreamIterator(response, request_start_ms=start_ms)
+            # Span stays pushed for the iterator's whole lifetime; the
+            # iterator pops it in `_finalize`/`_finalize_error` once the
+            # stream is truly exhausted (NOT here, when we merely return the
+            # iterator object).
+            return _TracedStreamIterator(response, request_start_ms=start_ms, span_token=span_token)
 
-        _safe_emit_response(response, ttft_ms=(time.monotonic() * 1000.0) - start_ms)
+        try:
+            _safe_emit_response(response, ttft_ms=(time.monotonic() * 1000.0) - start_ms)
+        finally:
+            _pop_span_safe(span_token)
         return response
 
     return wrapper
@@ -527,6 +589,8 @@ def _wrap_create_async(orig_create: Any) -> Any:
         request_dict = _safe_build_request(args, kwargs)
         stream_requested = bool(kwargs.get("stream", False))
 
+        span_token = _push_span_safe()
+
         _safe_emit_request(request_dict)
 
         from tracelens import audit
@@ -536,13 +600,21 @@ def _wrap_create_async(orig_create: Any) -> Any:
             with audit.boundary_active():
                 response = await orig_create(self, *args, **kwargs)
         except Exception as exc:
-            _safe_emit_error(exc)
+            try:
+                _safe_emit_error(exc)
+            finally:
+                _pop_span_safe(span_token)
             raise
 
         if stream_requested:
-            return _TracedAsyncStreamIterator(response, request_start_ms=start_ms)
+            return _TracedAsyncStreamIterator(
+                response, request_start_ms=start_ms, span_token=span_token
+            )
 
-        _safe_emit_response(response, ttft_ms=(time.monotonic() * 1000.0) - start_ms)
+        try:
+            _safe_emit_response(response, ttft_ms=(time.monotonic() * 1000.0) - start_ms)
+        finally:
+            _pop_span_safe(span_token)
         return response
 
     return wrapper

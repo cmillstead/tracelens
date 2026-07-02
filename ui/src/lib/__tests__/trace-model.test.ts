@@ -6,19 +6,19 @@ const T0 = "2026-07-02T10:00:00.000Z";
 const at = (msOffset: number) => new Date(Date.parse(T0) + msOffset).toISOString();
 let n = 0;
 const ev = (p: Partial<EventLike>): EventLike => ({
-  eventId: `e${n++}`, spanId: "s?", actorId: "main", phase: "POINT",
-  wallTime: at(0), body: "log", ...p,
+  event_id: `e${n++}`, span_id: "s?", actor_id: "main", phase: "POINT",
+  wall_time: at(0), body: "log", ...p,
 });
 
 function demoTrace(): EventLike[] {
   return [
-    ev({ spanId: "w", phase: "START", body: "workflowStart", wallTime: at(0) }),
-    ev({ spanId: "a", parentSpanId: "w", phase: "START", body: "modelRequest", wallTime: at(10) }),
-    ev({ spanId: "a", parentSpanId: "w", phase: "END", body: "modelResponse", wallTime: at(200) }),
-    ev({ spanId: "b", parentSpanId: "w", phase: "START", body: "toolStart", wallTime: at(210) }),
-    ev({ parentSpanId: "b", phase: "POINT", body: "cacheOp", wallTime: at(220) }),
-    ev({ spanId: "b", parentSpanId: "w", phase: "END", body: "toolEnd", wallTime: at(400), status: "ERROR" }),
-    ev({ spanId: "w", phase: "END", body: "workflowEnd", wallTime: at(500) }),
+    ev({ span_id: "w", phase: "START", body: "workflow_start", wall_time: at(0) }),
+    ev({ span_id: "a", parent_span_id: "w", phase: "START", body: "model_request", wall_time: at(10) }),
+    ev({ span_id: "a", parent_span_id: "w", phase: "END", body: "model_response", wall_time: at(200) }),
+    ev({ span_id: "b", parent_span_id: "w", phase: "START", body: "tool_start", wall_time: at(210) }),
+    ev({ parent_span_id: "b", phase: "POINT", body: "cache_op", wall_time: at(220) }),
+    ev({ span_id: "b", parent_span_id: "w", phase: "END", body: "tool_end", wall_time: at(400), status: "ERROR" }),
+    ev({ span_id: "w", phase: "END", body: "workflow_end", wall_time: at(500) }),
   ];
 }
 
@@ -34,7 +34,7 @@ test("POINT events become markers on the parent row", () => {
   const m = buildTraceModel(demoTrace());
   const b = m.rows[2];
   assert.equal(b.markers.length, 1);
-  assert.equal(b.markers[0].body, "cacheOp");
+  assert.equal(b.markers[0].body, "cache_op");
 });
 
 test("END status ERROR flags the span", () => {
@@ -44,7 +44,7 @@ test("END status ERROR flags the span", () => {
 });
 
 test("unterminated spans surface, extended to trace end", () => {
-  const events = demoTrace().filter((e) => !(e.spanId === "b" && e.phase === "END"));
+  const events = demoTrace().filter((e) => !(e.span_id === "b" && e.phase === "END"));
   const m = buildTraceModel(events);
   assert.equal(m.unterminated.length, 1);
   assert.equal(m.unterminated[0].spanId, "b");
@@ -54,27 +54,27 @@ test("unterminated spans surface, extended to trace end", () => {
 test("input order is preserved — never re-sorted by wall time", () => {
   // lamport order intentionally disagrees with wall time (clock skew):
   const events: EventLike[] = [
-    ev({ spanId: "w", phase: "START", body: "workflowStart", wallTime: at(100) }),
-    ev({ spanId: "x", parentSpanId: "w", phase: "START", body: "toolStart", wallTime: at(50) }), // earlier wall time!
-    ev({ spanId: "x", parentSpanId: "w", phase: "END", body: "toolEnd", wallTime: at(60) }),
-    ev({ spanId: "y", parentSpanId: "w", phase: "START", body: "toolStart", wallTime: at(200) }),
-    ev({ spanId: "y", parentSpanId: "w", phase: "END", body: "toolEnd", wallTime: at(210) }),
-    ev({ spanId: "w", phase: "END", body: "workflowEnd", wallTime: at(300) }),
+    ev({ span_id: "w", phase: "START", body: "workflow_start", wall_time: at(100) }),
+    ev({ span_id: "x", parent_span_id: "w", phase: "START", body: "tool_start", wall_time: at(50) }), // earlier wall time!
+    ev({ span_id: "x", parent_span_id: "w", phase: "END", body: "tool_end", wall_time: at(60) }),
+    ev({ span_id: "y", parent_span_id: "w", phase: "START", body: "tool_start", wall_time: at(200) }),
+    ev({ span_id: "y", parent_span_id: "w", phase: "END", body: "tool_end", wall_time: at(210) }),
+    ev({ span_id: "w", phase: "END", body: "workflow_end", wall_time: at(300) }),
   ];
   const m = buildTraceModel(events);
   assert.deepEqual(m.rows.map((s) => s.spanId), ["w", "x", "y"]); // arrival order wins
 });
 
 test("orphan POINT is synthesized as a row, not dropped", () => {
-  const m = buildTraceModel([ev({ spanId: "solo", phase: "POINT", body: "error", wallTime: at(5) })]);
+  const m = buildTraceModel([ev({ span_id: "solo", phase: "POINT", body: "error", wall_time: at(5) })]);
   assert.equal(m.rows.length, 1);
   assert.equal(m.rows[0].markers.length, 1);
 });
 
 test("actor lanes are assigned in first-seen order", () => {
   const events = [
-    ev({ spanId: "w", phase: "START", body: "workflowStart", actorId: "main" }),
-    ev({ spanId: "p", parentSpanId: "w", phase: "START", body: "stepStart", actorId: "task:planner" }),
+    ev({ span_id: "w", phase: "START", body: "workflow_start", actor_id: "main" }),
+    ev({ span_id: "p", parent_span_id: "w", phase: "START", body: "step_start", actor_id: "task:planner" }),
   ];
   const m = buildTraceModel(events);
   assert.equal(m.actorLanes.get("main"), 0);
@@ -82,10 +82,10 @@ test("actor lanes are assigned in first-seen order", () => {
 });
 
 test("10k spans build fast enough for first-paint budget", () => {
-  const events: EventLike[] = [ev({ spanId: "w", phase: "START", body: "workflowStart", wallTime: at(0) })];
+  const events: EventLike[] = [ev({ span_id: "w", phase: "START", body: "workflow_start", wall_time: at(0) })];
   for (let i = 0; i < 10_000; i++) {
-    events.push(ev({ spanId: `s${i}`, parentSpanId: "w", phase: "START", body: "stepStart", wallTime: at(i) }));
-    events.push(ev({ spanId: `s${i}`, parentSpanId: "w", phase: "END", body: "stepEnd", wallTime: at(i + 1) }));
+    events.push(ev({ span_id: `s${i}`, parent_span_id: "w", phase: "START", body: "step_start", wall_time: at(i) }));
+    events.push(ev({ span_id: `s${i}`, parent_span_id: "w", phase: "END", body: "step_end", wall_time: at(i + 1) }));
   }
   const start = performance.now();
   const m = buildTraceModel(events);

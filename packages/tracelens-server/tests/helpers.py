@@ -139,6 +139,15 @@ def make_event(
                 call=tlp_pb2.BoundaryCall(boundary_id=body_kwargs.get("boundary_id", "step:demo"))
             )
         )
+    elif body_type == "step_end":
+        event.phase = tlp_pb2.END
+        event.step_end.CopyFrom(
+            tlp_pb2.StepEnd(
+                result=tlp_pb2.BoundaryResult(
+                    status=body_kwargs.get("status", tlp_pb2.SUCCESS),
+                )
+            )
+        )
     else:
         raise ValueError(f"unsupported body_type in test helper: {body_type}")
 

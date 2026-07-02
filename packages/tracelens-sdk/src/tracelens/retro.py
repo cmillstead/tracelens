@@ -11,15 +11,36 @@ Module-level functions (`should_buffer`, `start_trace`, `buffer_event`,
 `_default_buffer` by default but accept an optional `buffer` kwarg for tests
 that want full isolation from the production singleton.
 
+C2 fix (A-R2's critical finding: retro-record traces scored 0 because
+workflow_start/workflow_end were excluded from buffering and always shipped
+live at OBSERVE fidelity, even on a triggered flush). Corrected design:
+workflow_start and workflow_end are now buffered exactly like every other
+event while a trace is buffering -- NOTHING ships live-at-construction-time
+for a buffering trace. `_emit_body` no longer special-cases those two body
+cases; the only thing that decides whether an event is buffered is
+`retro.is_buffering(trace_id)`.
+
 Wiring (surgical edits in `tracelens/__init__.py`, documented there too):
 - `workflow()` entry: `retro.start_trace(trace_id, cfg)` right after context
   setup, only if `retro.should_buffer(cfg)`.
 - `_emit_body`: after `make_event()` builds the event, if the trace is
-  currently buffering AND the body isn't `workflow_start`/`workflow_end`,
-  route to `retro.buffer_event(...)` instead of `client.emit(...)`.
-- `workflow()` finally block: `retro.end_trace(trace_id, failed=...)`; if
-  True, fix up `capture_mode=RECORD` on every buffered event and
-  `client.emit()` each; if False, `retro.discard(trace_id)`.
+  currently buffering, route EVERY event (including workflow_start/
+  workflow_end) to `retro.buffer_event(...)` instead of `client.emit(...)`.
+- `workflow()` finally block: `retro.end_trace(trace_id, failed=...)`.
+    - If True (triggered): take the WHOLE buffer (`retro.take_buffered`),
+      fix up `capture_mode=RECORD` on every event (workflow_start/
+      workflow_end included), and `client.emit()` each in buffer order
+      (buffer order already preserves workflow_start-first /
+      workflow_end-last, since that's construction order). Nothing from a
+      triggered trace ships as OBSERVE.
+    - If False (discarded): to avoid regressing observe-mode trace
+      visibility (a trace that never triggers would otherwise ship ZERO
+      events, not even a summary), `retro.take_buffered(trace_id)` is still
+      called, but the caller re-emits ONLY the workflow_start/workflow_end
+      events from the taken buffer, at their original OBSERVE fidelity, and
+      discards everything else. This is exposed as `filter_lifecycle_only`,
+      a pure helper below, so `workflow()` doesn't need to know buffer
+      internals.
 - `force_record()` (header-trigger stand-in — real HTTP-header integration
   lands with the server; for now it's an explicit SDK call): marks a trace so
   `end_trace()` returns True for it regardless of failure/sample.
@@ -207,3 +228,17 @@ def take_buffered(trace_id: str, *, buffer: RetroBuffer | None = None) -> list[t
 
 def discard(trace_id: str, *, buffer: RetroBuffer | None = None) -> None:
     (buffer or _default_buffer).discard(trace_id)
+
+
+_LIFECYCLE_BODY_CASES = ("workflow_start", "workflow_end")
+
+
+def filter_lifecycle_only(events: list[tlp_pb2.Event]) -> list[tlp_pb2.Event]:
+    """C2 fix helper: given a taken (whole) buffer, return only the
+    workflow_start/workflow_end events, unmodified (still at whatever
+    capture_mode they were built with -- OBSERVE, on the discard path this is
+    used for). Used by `workflow()`'s finally block on the NO-trigger path so
+    an observe-mode trace that never triggers still ships a minimal
+    OBSERVE-fidelity summary (its lifecycle bookends) instead of nothing at
+    all, while everything else buffered is silently dropped."""
+    return [e for e in events if e.WhichOneof("body") in _LIFECYCLE_BODY_CASES]

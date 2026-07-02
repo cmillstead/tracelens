@@ -7,18 +7,18 @@ const T0 = Date.parse("2026-07-02T10:00:00.000Z");
 const at = (o: number) => new Date(T0 + o).toISOString();
 let n = 0;
 const ev = (p: Partial<EventLike>): EventLike => ({
-  eventId: `e${n++}`, spanId: "s?", actorId: "main", phase: "POINT",
-  wallTime: at(0), body: "log", ...p,
+  event_id: `e${n++}`, span_id: "s?", actor_id: "main", phase: "POINT",
+  wall_time: at(0), body: "log", ...p,
 });
 
 function model(rows = 100) {
-  const events: EventLike[] = [ev({ spanId: "w", phase: "START", body: "workflowStart", wallTime: at(0) })];
+  const events: EventLike[] = [ev({ span_id: "w", phase: "START", body: "workflow_start", wall_time: at(0) })];
   for (let i = 0; i < rows - 1; i++) {
-    events.push(ev({ spanId: `s${i}`, parentSpanId: "w", phase: "START", body: "stepStart", wallTime: at(i * 10) }));
-    events.push(ev({ parentSpanId: `s${i}`, phase: "POINT", body: "router", wallTime: at(i * 10 + 3) }));
-    events.push(ev({ spanId: `s${i}`, parentSpanId: "w", phase: "END", body: "stepEnd", wallTime: at(i * 10 + 8) }));
+    events.push(ev({ span_id: `s${i}`, parent_span_id: "w", phase: "START", body: "step_start", wall_time: at(i * 10) }));
+    events.push(ev({ parent_span_id: `s${i}`, phase: "POINT", body: "router", wall_time: at(i * 10 + 3) }));
+    events.push(ev({ span_id: `s${i}`, parent_span_id: "w", phase: "END", body: "step_end", wall_time: at(i * 10 + 8) }));
   }
-  events.push(ev({ spanId: "w", phase: "END", body: "workflowEnd", wallTime: at(rows * 10) }));
+  events.push(ev({ span_id: "w", phase: "END", body: "workflow_end", wall_time: at(rows * 10) }));
   return buildTraceModel(events);
 }
 
@@ -108,10 +108,10 @@ test("hitTest outside any row is none", () => {
 
 test("zero-width spans get hit slop", () => {
   const events: EventLike[] = [
-    ev({ spanId: "w", phase: "START", body: "workflowStart", wallTime: at(0) }),
-    ev({ spanId: "z", parentSpanId: "w", phase: "START", body: "stepStart", wallTime: at(50) }),
-    ev({ spanId: "z", parentSpanId: "w", phase: "END", body: "stepEnd", wallTime: at(50) }), // 0ms span
-    ev({ spanId: "w", phase: "END", body: "workflowEnd", wallTime: at(100) }),
+    ev({ span_id: "w", phase: "START", body: "workflow_start", wall_time: at(0) }),
+    ev({ span_id: "z", parent_span_id: "w", phase: "START", body: "step_start", wall_time: at(50) }),
+    ev({ span_id: "z", parent_span_id: "w", phase: "END", body: "step_end", wall_time: at(50) }), // 0ms span
+    ev({ span_id: "w", phase: "END", body: "workflow_end", wall_time: at(100) }),
   ];
   const m = buildTraceModel(events);
   const sc = TimeScale.fit(m, 1000);
