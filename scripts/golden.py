@@ -12,23 +12,38 @@ Semantic compare contract (also used by the S2.3 verify gate):
   keep:  body type sequence, boundary_ids, invocation_index, payload content,
          determinism/effect, capture_mode, derived_from transforms (not event_ids)
 """
+
 from __future__ import annotations
 
 import argparse
 import sys
 
-VOLATILE = {"eventId", "spanId", "parentSpanId", "traceId", "wallTime", "lamport",
-            "seq", "checkpointId", "startCheckpointId", "finalCheckpointId"}
+VOLATILE = {
+    "eventId",
+    "spanId",
+    "parentSpanId",
+    "traceId",
+    "wallTime",
+    "lamport",
+    "seq",
+    "checkpointId",
+    "startCheckpointId",
+    "finalCheckpointId",
+}
 
 
 def strip_volatile(ev: dict) -> dict:
     def walk(o):
         if isinstance(o, dict):
-            return {k: walk(v) for k, v in o.items()
-                    if k not in VOLATILE and not (k == "version" and "lang" in o)}
+            return {
+                k: walk(v)
+                for k, v in o.items()
+                if k not in VOLATILE and not (k == "version" and "lang" in o)
+            }
         if isinstance(o, list):
             return [walk(x) for x in o]
         return o
+
     return walk(ev)
 
 
@@ -36,8 +51,11 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
     ap.parse_args()
-    print("golden: no demo/cassette pairs registered yet (S1.6). "
-          "Register in DEMOS below as adapters land.", file=sys.stderr)
+    print(
+        "golden: no demo/cassette pairs registered yet (S1.6). "
+        "Register in DEMOS below as adapters land.",
+        file=sys.stderr,
+    )
     return 0
 
 

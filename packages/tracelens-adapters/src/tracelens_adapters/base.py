@@ -12,11 +12,13 @@ individual adapters CANNOT get them wrong:
   - streaming: ModelStreamChunk when the host consumes deltas (A-R1.1),
     coalescing <=100ms/4KiB
 """
+
 from __future__ import annotations
 
 import functools
 import logging
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 logger = logging.getLogger("tracelens.adapters")
 
@@ -32,8 +34,9 @@ def never_raise(fn: Callable) -> Callable:
             return fn(*a, **kw)
         except Exception:  # noqa: BLE001 — deliberate: host safety > our capture
             if not warned:
-                logger.warning("tracelens adapter %s failed; capture degraded", fn.__qualname__,
-                               exc_info=True)
+                logger.warning(
+                    "tracelens adapter %s failed; capture degraded", fn.__qualname__, exc_info=True
+                )
                 warned = True
             return None
 

@@ -14,6 +14,7 @@ Mapping (implement EXACTLY; golden test enforces):
 Patch points: openai.resources.chat.completions.Completions.create (+Async),
 openai.resources.responses.Responses.create (+Async). Idempotent; unpatch keeps refs.
 """
+
 from tracelens_adapters.base import AdapterBase
 
 
