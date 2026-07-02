@@ -63,7 +63,7 @@ Single event ≤ 1 MiB on the wire (larger values must be CAS refs — the SDK e
 
 `boundary_id := "<class>:<namespace>.<name>"` e.g. `model:anthropic.messages`, `tool:mcp.github.create_issue`, `retrieval:pgvector.docs-v3`, `memory:redis.user-prefs`, `clock:system`, `rng:default`, `env:os-environ`, `input:webhook.stripe`, `router:intent-router`, `validation:json-schema.order-v2`, `cache:llm-response`, `state:langgraph.checkpointer`.
 
-Every START body embeds `BoundaryCall {boundary_id, invocation_index (nth START of this boundary in trace — the ledger key), input: Value}`. Every END embeds `BoundaryResult {output: Value, status, error, metrics {duration_ms, cost_usd, tokens_in/out/cached, ttft_ms, retry_index}}`.
+Every START body embeds `BoundaryCall {boundary_id, invocation_index, input: Value}` where **invocation_index is the nth START of this boundary_id BY THIS ACTOR within the trace** — the ledger key is `(boundary_id, actor lineage, invocation_index)` with the input digest as verifier. **[DECISION R1]** Per-actor (not per-trace-global) ordinals: a global counter races under concurrency, producing nondeterministic indices across runs. Digest-first matching within a boundary is the recovery path; cursor/LCS alignment is recovery-of-last-resort, never the primary key. Every END embeds `BoundaryResult {output: Value, status, error, metrics {duration_ms, cost_usd, tokens_in/out/cached, ttft_ms, retry_index}}`.
 
 | Class | START captures | END captures | Default det./effect |
 |---|---|---|---|
@@ -228,3 +228,71 @@ message RegisterBoundary { string boundary_id = 1; Determinism determinism = 2;
 TLP/1 (JSON, prior spec §5) remains an accepted ingest dialect, mapped to TLP/2 with `capture_mode=OBSERVE` — viewable, score 0.
 
 ---
+---
+
+## Amendments — Cross-Model Review R1 (2026-07-02)
+
+Findings triaged from an external (GPT/Codex) review; full verdicts in the repo's
+`docs/REVIEW_LOG.md`. Normative; additive to the sections cited.
+
+**A-R1.1 Streaming model calls (§7.2, proto).** New POINT event `ModelStreamChunk`
+on the model span: {ordinal, delta_type, delta: Value, cumulative_digest, offset_ms,
+final, cancellation}. Adapters MUST emit chunks when the host app consumes deltas
+(stream=true and a stream iterator is handed to user code); MAY coalesce chunks up
+to 100 ms / 4 KiB per event. Replay serves chunks from the ledger in ordinal order;
+verification includes cumulative_digest of the final chunk. Without chunk capture, a
+streaming model call earns deduction STREAMING-UNCAPTURED (−10).
+
+**A-R1.2 Point-atomic boundaries (§7.1–7.2).** The START/END pair invariant applies
+only to paired classes (model, tool, retrieval, workflow, step, input await/complete).
+Point-atomic classes (memory, state, cache, router, validation, clock, rng, uuid, env,
+error, log, sync) are ONE `phase=POINT` event embedding both call and result. A memory
+read is one event, not two.
+
+**A-R1.3 Forward compatibility (§7.1, proto).** New `RawBody {type_url, value: bytes}`
+oneof member. Emitters targeting servers older than their schema MUST wrap unknown
+bodies in RawBody; stores MUST persist original event bytes so no proto3-JSON path
+can drop unknown members. Generic rendering reads type_url.
+
+**A-R1.4 Typed provenance (§7.4, proto).** `DataRef` gains `kind: data|control|order`
+(default data) and `detail` (e.g. template variable name, slice range). Adapters emit
+`control` refs from router decisions and validation retry loops to the spans they
+gated; edit propagation includes control-dependents in the dirty set.
+
+**A-R1.5 COFR extensions (§7.6, proto).** `CofrEntries` gains `misses` (keys read
+and absent — absence is state) and `scans` (predicate + result-key-set + digest).
+Memory adapters declare COFR capability in RegisterBoundary; stores without it use
+FULL or EXTERNAL_REF, else deduction MEMORY-WITHOUT-SNAPSHOT applies.
+
+**A-R1.6 Concurrency hardening (§7.5).** `(lamport, actor_id, seq)` is the canonical
+STORAGE/DISPLAY linearization. Causal claims require happens-before edges; replay
+treats unsynchronized concurrent WRITE/EXTERNAL effects touching the same boundary
+namespace as nondeterministic. New deduction UNSYNCED-CONCURRENT-WRITES (−5) when
+detected at finalization.
+
+**A-R1.7 Incremental registration (§7.2).** RegisterBoundary may be emitted at any
+time (first-seen), gains `source` (static|dynamic|discovered) and per-trace
+`registry_complete` flag. The Health lens dead-tool rule runs only over traces with
+registry_complete=true.
+
+**A-R1.8 Digests vs redaction (§7.3, SPEC_5 §15).** Value digests are computed over
+PRE-redaction canonical bytes. Consequences: (a) equal plaintexts remain equal across
+redacted bundles — a deliberate, documented equality leak accepted for ledger
+matching; orgs that cannot accept it use strict profile; (b) strict bundles are
+formally NON-MATCHABLE for content-dependent replay (structural/timing experiments
+only) and the sandbox enforces this.
+
+**A-R1.9 Model snapshot fallbacks (§7.2, proto).** ModelResponse gains
+provider_response_id, api_version, deployment, snapshot_unavailable_reason. Missing
+snapshot with a recorded reason reduces the MISSING-MODEL-PINS deduction to −2.
+
+**A-R1.10 Uninstrumented I/O evidence (§7.5, proto).** New POINT event
+`UninstrumentedIO {file, line, host, detail}` replaces the log-warn convention, so
+the score's UNINSTRUMENTED_NETWORK deduction always carries an actionable fix path.
+
+**A-R1.11 Chunked blob capture (§7.3).** CAS uploads stream in chunks (≤4 MiB);
+SDKs MUST NOT buffer whole blobs in memory to honor cap semantics. The 128 MiB
+boundary [DECISION] stands unchanged.
+
+**Score table delta (§7.7):** add STREAMING-UNCAPTURED −10; UNSYNCED-CONCURRENT-WRITES −5;
+MISSING-MODEL-PINS −5 becomes −2 when snapshot_unavailable_reason is recorded.

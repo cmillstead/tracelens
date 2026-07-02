@@ -139,3 +139,65 @@ def test_extract_never_raises_on_malformed_traceparent():
     assert extracted is not None
     extracted2 = context.extract({context.HEADER_LAMPORT: "not-an-int"})
     assert extracted2 is not None
+
+
+def test_invocation_index_is_per_actor_not_global_within_a_trace():
+    """SPEC_2 §7.2 [DECISION R1] / CLAUDE.md rule: invocation_index is keyed
+    by (trace_id, boundary_id, actor_id). Two actors emitting the same
+    boundary_id within the SAME trace must each get their own 0,1,2,...
+    sequence, independent of interleaving -- a shared global counter would
+    race under concurrency and produce nondeterministic indices across runs
+    (the bug this fix closes)."""
+    trace_id = "trace-shared-1"
+    boundary_id = "cache:shared-namespace"
+
+    actor_a_indices = [
+        context.next_invocation_index(boundary_id, trace_id, "actor-a") for _ in range(3)
+    ]
+    actor_b_indices = [
+        context.next_invocation_index(boundary_id, trace_id, "actor-b") for _ in range(3)
+    ]
+
+    assert actor_a_indices == [0, 1, 2]
+    assert actor_b_indices == [0, 1, 2]
+
+
+def test_invocation_index_interleaved_across_actors_still_starts_at_zero_each():
+    trace_id = "trace-shared-2"
+    boundary_id = "tool:mcp.shared"
+
+    a1 = context.next_invocation_index(boundary_id, trace_id, "actor-a")
+    b1 = context.next_invocation_index(boundary_id, trace_id, "actor-b")
+    a2 = context.next_invocation_index(boundary_id, trace_id, "actor-a")
+    b2 = context.next_invocation_index(boundary_id, trace_id, "actor-b")
+
+    assert (a1, a2) == (0, 1)
+    assert (b1, b2) == (0, 1)
+
+
+def test_invocation_index_defaults_actor_from_current_context():
+    trace_id = "trace-default-actor"
+    boundary_id = "memory:kv"
+    token = context.set_actor("task:worker-9")
+    try:
+        first = context.next_invocation_index(boundary_id, trace_id)
+        second = context.next_invocation_index(boundary_id, trace_id)
+    finally:
+        context.reset_context(token)
+    assert (first, second) == (0, 1)
+    # A different (unset) actor context for the same trace/boundary starts
+    # its own sequence at 0 -- proves the counter key includes actor_id, not
+    # just trace_id/boundary_id (single-actor callers are unaffected, since
+    # they always resolve to the same actor_id every time).
+    third = context.next_invocation_index(boundary_id, trace_id, context.DEFAULT_ACTOR)
+    assert third == 0
+
+
+def test_invocation_index_single_actor_semantics_unchanged():
+    """Existing single-actor behavior: a fresh (trace_id, boundary_id) pair
+    under the default actor still counts 0,1,2,... exactly as before this
+    fix -- the per-actor rekeying is invisible to single-actor callers."""
+    trace_id = "trace-single-actor"
+    boundary_id = "validation:json-schema.order-v2"
+    indices = [context.next_invocation_index(boundary_id, trace_id) for _ in range(4)]
+    assert indices == [0, 1, 2, 3]

@@ -31,7 +31,8 @@ profiling, and linting are queries over the same trace. Replayability is scored 
    recomputable, never written into events.
 5. **Fail-safe typing:** UNSPECIFIED determinism/effect is treated as NONDETERMINISTIC/EXTERNAL.
    The replay engine stubs by default. WRITE/EXTERNAL boundaries NEVER re-execute without an
-   explicit `--live <boundary_id>` from the user.
+   explicit `--live <boundary_id>` from the user — with ONE class exception [DECISION R1]:
+   model boundaries re-execute under the replay budget guard (SPEC_5 A-R1.12).
 6. **No truncation in record mode.** Values go to CAS (≥4 KiB) or are marked
    `capture_incomplete=true` with a score deduction. Silent loss is the worst bug this
    codebase can have.
@@ -59,8 +60,10 @@ profiling, and linting are queries over the same trace. Replayability is scored 
 
 - Score deductions: OBSERVE anywhere → 0; no start checkpoint −40; memory w/o snapshot −20;
   capture_incomplete −15; UNSPECIFIED boundaries −2 each (max −20); uncaptured clock/rng/env −10;
-  uninstrumented socket −25; unknown-transform-only provenance −5; missing model pins −5.
+  uninstrumented socket −25; unknown-transform-only provenance −5; missing model pins −5 (−2 if
+  snapshot_unavailable_reason recorded); streaming uncaptured −10; unsynced concurrent writes −5.
   Bands: 90+ sound / 60–89 partial / 1–59 experiment-only. **The engine enforces bands.**
+- Ledger key: (boundary_id, actor lineage, PER-ACTOR ordinal) + input-digest verify [DECISION R1].
 - Wire: single event ≤1 MiB; CAS threshold 4 KiB; blob cap 128 MiB; batch ≤1000 events / 8 MiB gz.
 - SDK: emit <50 µs, queue 10k, flush 0.5 s / 500 events / 4 MiB; spool cap 512 MiB.
 

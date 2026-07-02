@@ -31,6 +31,9 @@ class TraceFacts:
     provenance_unknown_only: bool = False
     missing_model_pins: bool = False
     external_inputs_present: bool = False
+    streaming_uncaptured: bool = False  # A-R1.1: streaming model call w/o chunk capture
+    unsynced_concurrent_writes: bool = False  # A-R1.6: unsynchronized concurrent WRITE/EXTERNAL
+    snapshot_unavailable_reason_recorded: bool = False  # A-R1.9: softens MISSING_MODEL_PINS
     audit_details: dict[str, str] = field(default_factory=dict)
 
 
@@ -76,9 +79,17 @@ def compute(facts: TraceFacts) -> tuple[int, str, list[Deduction]]:
     if facts.provenance_unknown_only:
         ded("PROVENANCE_UNKNOWN_ONLY", -5)
     if facts.missing_model_pins:
-        ded("MISSING_MODEL_PINS", -5)
+        # A-R1.9: a recorded snapshot_unavailable_reason softens this from -5 to -2.
+        if facts.snapshot_unavailable_reason_recorded:
+            ded("MISSING_MODEL_PINS", -2, "snapshot_unavailable_reason recorded")
+        else:
+            ded("MISSING_MODEL_PINS", -5)
     if facts.external_inputs_present:
         ded("EXTERNAL_INPUTS_PRESENT", 0, "replay is ledger-serve only past these")
+    if facts.streaming_uncaptured:
+        ded("STREAMING_UNCAPTURED", -10)
+    if facts.unsynced_concurrent_writes:
+        ded("UNSYNCED_CONCURRENT_WRITES", -5)
 
     score = max(1, 100 + sum(d.points for d in deductions))
     return score, band_for(score), deductions

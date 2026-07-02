@@ -61,6 +61,57 @@ def test_external_inputs_flagged_not_deducted():
     assert any(d.code == "EXTERNAL_INPUTS_PRESENT" and d.points == 0 for d in deds)
 
 
+def test_streaming_uncaptured_minus_10():
+    """A-R1.1: a streaming model call without chunk capture earns
+    STREAMING_UNCAPTURED -10."""
+    f = perfect()
+    f.streaming_uncaptured = True
+    score, band, deds = compute(f)
+    assert score == 90 and band == "sound"
+    assert any(d.code == "STREAMING_UNCAPTURED" and d.points == -10 for d in deds)
+
+
+def test_unsynced_concurrent_writes_minus_5():
+    """A-R1.6: unsynchronized concurrent WRITE/EXTERNAL effects touching the
+    same boundary namespace, detected at finalization, earn -5."""
+    f = perfect()
+    f.unsynced_concurrent_writes = True
+    score, band, deds = compute(f)
+    assert score == 95 and band == "sound"
+    assert any(d.code == "UNSYNCED_CONCURRENT_WRITES" and d.points == -5 for d in deds)
+
+
+def test_missing_model_pins_softened_to_minus_2_with_recorded_reason():
+    """A-R1.9: ModelResponse.snapshot_unavailable_reason recorded softens
+    MISSING_MODEL_PINS from -5 to -2."""
+    f = perfect()
+    f.missing_model_pins = True
+    score_default, _, deds_default = compute(f)
+    assert score_default == 95
+    assert any(d.code == "MISSING_MODEL_PINS" and d.points == -5 for d in deds_default)
+
+    f2 = perfect()
+    f2.missing_model_pins = True
+    f2.snapshot_unavailable_reason_recorded = True
+    score_softened, band_softened, deds_softened = compute(f2)
+    assert score_softened == 98 and band_softened == "sound"
+    assert any(
+        d.code == "MISSING_MODEL_PINS"
+        and d.points == -2
+        and "snapshot_unavailable_reason" in d.detail
+        for d in deds_softened
+    )
+
+
+def test_snapshot_unavailable_reason_recorded_alone_has_no_effect():
+    """The flag only matters when missing_model_pins is True; on its own it
+    must not introduce a deduction (perfect trace stays perfect)."""
+    f = perfect()
+    f.snapshot_unavailable_reason_recorded = True
+    score, band, deds = compute(f)
+    assert (score, band, deds) == (100, "sound", [])
+
+
 def test_floor_is_1_not_0_when_not_observe():
     f = TraceFacts(  # pile on everything
         has_start_checkpoint=False,
@@ -71,6 +122,8 @@ def test_floor_is_1_not_0_when_not_observe():
         uninstrumented_network_detected=True,
         provenance_unknown_only=True,
         missing_model_pins=True,
+        streaming_uncaptured=True,
+        unsynced_concurrent_writes=True,
     )
     score, band, _ = compute(f)
     assert score == 1 and band == "experiment-only"  # 0 is reserved for observe mode

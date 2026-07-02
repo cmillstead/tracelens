@@ -12,7 +12,7 @@ trace_01J9ZC.esb  (zip, zstd members)
 ├── events.pb         full TLP/2 stream, lamport-ordered
 ├── checkpoints/*.pb  WORKFLOW_START required; PERIODIC/PRE_SPAN/FINAL as captured
 ├── blobs/sha2/…      complete CAS closure (verified at freeze; freeze FAILS on missing refs)
-├── ledger.idx        precomputed: (boundary_id, invocation_index) → {input_digest, output_ref,
+├── ledger.idx        precomputed: (boundary_id, actor_lineage, actor_ordinal) → {input_digest, output_ref,
 │                     determinism, effect, span_path}  + clock/rng/uuid/input FIFO streams + COFR map
 └── env.json          EnvManifest (duplicated from start checkpoint for tooling)
 ```
@@ -44,7 +44,7 @@ $ tracelens sandbox run trace_01J9ZC.esb --entrypoint app.workflows:handle [--st
 2. **Env check (advisory):** local git/packages/tool-schema hashes vs `env.json`; report mismatches; `--strict-env` refuses. (No environment building in v1 — see R6.)
 3. **Intercept:** shims for every registered boundary — model clients (adapter wrap), tool registry by boundary_id, `VirtualStore` memory facades, context-scoped clock/rng/uuid patches, env reads, external inputs. Socket guard blocks uninstrumented network by default (`--allow-net` to permit) — converts mystery divergence into "uninstrumented call at file:line".
 4. **Inject state:** VirtualStores from checkpoint (FULL/COFR); framework state via adapter (LangGraph checkpointer rehydration); initial input from recorded workflow START.
-5. **Run** the entrypoint. Per boundary call: key `(boundary_id, cursor_index)` + canonical input digest →
+5. **Run** the entrypoint. Per boundary call: key `(boundary_id, actor_lineage, per-actor ordinal)` + canonical input digest as verifier (digest-first match within boundary as recovery) →
    - **exact hit**, not dirty → serve recorded output (`served_from_ledger=true`);
    - **dirty/overridden** → per-boundary policy `serve_recorded | reexecute_live | fail | prompt`; defaults by effect: PURE/READ re-executable on opt-in; **WRITE/EXTERNAL never live without explicit `--live <boundary_id>`**; model boundaries re-execute with local keys;
    - **mismatch, not dirty** (code drift or true nondeterminism) → **divergence event** with recorded-vs-actual input diff + policy applied (default `serve_recorded`); alignment switches from index-cursor to anchor mode (LCS over remaining span_path sequences) so one inserted call doesn't cascade misses.
@@ -143,3 +143,26 @@ tag = "hallucination_candidate" or has(validation, validator = "llm_judge" and p
 Compilers: SQLite (`json_extract`/hot columns + EXISTS subqueries), Postgres (jsonb), ClickHouse (columns + JSONExtract). `has()` inner fields resolved via a per-event-type whitelist (`search/fields.py`); unknown fields → parse error with suggestions. Values always parameterized. Preset saved searches ship: Failures, Slow >5s, Expensive >$1, Model switches, Failed validations, Retrieval empty, Replay-ready failures, Hallucination candidates (a preset, not magic).
 
 ---
+---
+
+## Amendments — Cross-Model Review R1 (2026-07-02)
+
+**A-R1.12 Model replay policy (§16.2–16.3).** Model boundaries are EXTERNAL by
+class but form an explicit replay policy category: re-execution against providers is
+permitted under the budget guard (max_cost_usd) as replay's documented purpose. The
+"WRITE/EXTERNAL never re-execute without --live" rule applies to ALL OTHER
+EXTERNAL/WRITE boundaries without exception. **[DECISION R1]**
+
+**A-R1.13 Verification depth (§16.5).** Verification asserts, in addition to final
+output digest and boundary sequence: input AND output digests at every boundary call,
+final checkpoint digest, and all memory/state write digests. "Byte-match" means the
+full digest chain, not just the last value.
+
+**A-R1.14 Strict bundles (§15).** Per A-R1.8: strict-profile bundles carry
+manifest.matchable=false; sandbox refuses content-dependent overrides on them with
+TLP-4031.
+
+**A-R1.15 Ledger keying (§16.2).** Restated from SPEC_2 A: primary key is stable
+call identity observable at call time — (boundary_id, actor lineage, per-actor
+ordinal) verified by input digest. Index-cursor and anchor/LCS alignment are recovery
+mechanisms only.

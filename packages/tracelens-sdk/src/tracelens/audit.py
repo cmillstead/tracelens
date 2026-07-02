@@ -1,7 +1,11 @@
 """Socket audit. Spec: SPEC_3 §9.3 ("Socket audit: `sys.addaudithook` observer
 flags connect() calls not attributable to an active instrumented boundary ->
 score deduction with stack location"), CLAUDE.md's "uninstrumented socket -25"
-deduction.
+deduction, and SPEC_2 §7.5 amendment A-R1.10 ("Uninstrumented I/O evidence":
+new POINT event `UninstrumentedIO {file, line, host, detail}` replaces the
+log-warn convention, so the score's UNINSTRUMENTED_NETWORK deduction always
+carries an actionable fix path). The human-readable warn-once log is kept
+alongside the typed event for existing log-based tooling.
 
 `sys.addaudithook` hooks CANNOT be removed once installed — this module
 installs its hook exactly once, at import time, and every subsequent call
@@ -147,6 +151,48 @@ def _on_audit_event(event_name: str, args: tuple) -> None:
         if (file, line) in seen:
             return  # already recorded (and already warned) for this trace
         seen.add((file, line))
+
+    host = _extract_host(args)
+    _emit_uninstrumented_io(file, line, host)
+
+
+def _extract_host(args: tuple) -> str:
+    """Best-effort extraction of the connect target's host from the
+    `socket.connect` audit event's `args` -- `(socket_obj, address)`, where
+    `address` is `(host, port)` for AF_INET/AF_INET6 or a path string for
+    AF_UNIX. Never raises: any unexpected shape just yields ''."""
+    try:
+        address = args[1]
+    except (IndexError, TypeError):
+        return ""
+    if isinstance(address, tuple) and address:
+        return str(address[0])
+    if isinstance(address, (str, bytes)):
+        return address.decode() if isinstance(address, bytes) else address
+    return ""
+
+
+def _emit_uninstrumented_io(file: str, line: int, host: str) -> None:
+    """A-R1.10: emit the typed `UninstrumentedIO` POINT event so the score's
+    UNINSTRUMENTED_NETWORK deduction always carries an actionable fix path
+    (SPEC_2 §7.5 amended, replacing the log-warn-only convention). The
+    human-readable warn-once log side is kept (via `tracelens.log`) so
+    existing log-based tooling/dashboards still see a readable message."""
+    detail = f"uninstrumented socket.connect at {file}:{line}"
+    try:
+        from tracelens_core.generated.tlp.v2 import tlp_pb2
+
+        import tracelens
+
+        tracelens._emit_body(
+            "uninstrumented_io",
+            tlp_pb2.UninstrumentedIO(file=file, line=line, host=host, detail=detail),
+            phase="point",
+            determinism="nondeterministic",
+            effect="external",
+        )
+    except Exception:  # noqa: BLE001 - audit hook must never crash the host app (rule 12)
+        pass
 
     _warn_uninstrumented(file, line)
 

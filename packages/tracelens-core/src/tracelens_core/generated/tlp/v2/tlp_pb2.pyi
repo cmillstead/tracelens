@@ -70,7 +70,7 @@ CONTENT_FILTERED: Status
 EMPTY: Status
 
 class Event(_message.Message):
-    __slots__ = ("event_id", "trace_id", "span_id", "parent_span_id", "actor_id", "project_id", "session_id", "wall_time", "lamport", "seq", "phase", "determinism", "effect", "capture_mode", "attributes", "sdk", "replay", "workflow_start", "workflow_end", "model_request", "model_response", "tool_start", "tool_end", "retrieval_start", "retrieval_end", "memory_op", "state_change", "cache_op", "router", "validation", "clock_read", "random_draw", "uuid_gen", "env_read", "input_await", "input", "step_start", "step_end", "error", "log", "sync", "checkpoint", "register_boundary")
+    __slots__ = ("event_id", "trace_id", "span_id", "parent_span_id", "actor_id", "project_id", "session_id", "wall_time", "lamport", "seq", "phase", "determinism", "effect", "capture_mode", "attributes", "sdk", "replay", "workflow_start", "workflow_end", "model_request", "model_response", "tool_start", "tool_end", "retrieval_start", "retrieval_end", "memory_op", "state_change", "cache_op", "router", "validation", "clock_read", "random_draw", "uuid_gen", "env_read", "input_await", "input", "step_start", "step_end", "error", "log", "sync", "checkpoint", "register_boundary", "model_stream_chunk", "raw_body", "uninstrumented_io")
     class AttributesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -121,6 +121,9 @@ class Event(_message.Message):
     SYNC_FIELD_NUMBER: _ClassVar[int]
     CHECKPOINT_FIELD_NUMBER: _ClassVar[int]
     REGISTER_BOUNDARY_FIELD_NUMBER: _ClassVar[int]
+    MODEL_STREAM_CHUNK_FIELD_NUMBER: _ClassVar[int]
+    RAW_BODY_FIELD_NUMBER: _ClassVar[int]
+    UNINSTRUMENTED_IO_FIELD_NUMBER: _ClassVar[int]
     event_id: str
     trace_id: str
     span_id: str
@@ -164,7 +167,10 @@ class Event(_message.Message):
     sync: SyncPoint
     checkpoint: CheckpointRef
     register_boundary: RegisterBoundary
-    def __init__(self, event_id: _Optional[str] = ..., trace_id: _Optional[str] = ..., span_id: _Optional[str] = ..., parent_span_id: _Optional[str] = ..., actor_id: _Optional[str] = ..., project_id: _Optional[str] = ..., session_id: _Optional[str] = ..., wall_time: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., lamport: _Optional[int] = ..., seq: _Optional[int] = ..., phase: _Optional[_Union[Phase, str]] = ..., determinism: _Optional[_Union[Determinism, str]] = ..., effect: _Optional[_Union[Effect, str]] = ..., capture_mode: _Optional[_Union[CaptureMode, str]] = ..., attributes: _Optional[_Mapping[str, AttrValue]] = ..., sdk: _Optional[_Union[Sdk, _Mapping]] = ..., replay: _Optional[_Union[ReplayInfo, _Mapping]] = ..., workflow_start: _Optional[_Union[WorkflowStart, _Mapping]] = ..., workflow_end: _Optional[_Union[WorkflowEnd, _Mapping]] = ..., model_request: _Optional[_Union[ModelRequest, _Mapping]] = ..., model_response: _Optional[_Union[ModelResponse, _Mapping]] = ..., tool_start: _Optional[_Union[ToolStart, _Mapping]] = ..., tool_end: _Optional[_Union[ToolEnd, _Mapping]] = ..., retrieval_start: _Optional[_Union[RetrievalStart, _Mapping]] = ..., retrieval_end: _Optional[_Union[RetrievalEnd, _Mapping]] = ..., memory_op: _Optional[_Union[MemoryOp, _Mapping]] = ..., state_change: _Optional[_Union[StateChange, _Mapping]] = ..., cache_op: _Optional[_Union[CacheOp, _Mapping]] = ..., router: _Optional[_Union[RouterDecision, _Mapping]] = ..., validation: _Optional[_Union[Validation, _Mapping]] = ..., clock_read: _Optional[_Union[ClockRead, _Mapping]] = ..., random_draw: _Optional[_Union[RandomDraw, _Mapping]] = ..., uuid_gen: _Optional[_Union[UuidGen, _Mapping]] = ..., env_read: _Optional[_Union[EnvRead, _Mapping]] = ..., input_await: _Optional[_Union[ExternalInputAwait, _Mapping]] = ..., input: _Optional[_Union[ExternalInput, _Mapping]] = ..., step_start: _Optional[_Union[StepStart, _Mapping]] = ..., step_end: _Optional[_Union[StepEnd, _Mapping]] = ..., error: _Optional[_Union[ErrorRaised, _Mapping]] = ..., log: _Optional[_Union[Log, _Mapping]] = ..., sync: _Optional[_Union[SyncPoint, _Mapping]] = ..., checkpoint: _Optional[_Union[CheckpointRef, _Mapping]] = ..., register_boundary: _Optional[_Union[RegisterBoundary, _Mapping]] = ...) -> None: ...
+    model_stream_chunk: ModelStreamChunk
+    raw_body: RawBody
+    uninstrumented_io: UninstrumentedIO
+    def __init__(self, event_id: _Optional[str] = ..., trace_id: _Optional[str] = ..., span_id: _Optional[str] = ..., parent_span_id: _Optional[str] = ..., actor_id: _Optional[str] = ..., project_id: _Optional[str] = ..., session_id: _Optional[str] = ..., wall_time: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., lamport: _Optional[int] = ..., seq: _Optional[int] = ..., phase: _Optional[_Union[Phase, str]] = ..., determinism: _Optional[_Union[Determinism, str]] = ..., effect: _Optional[_Union[Effect, str]] = ..., capture_mode: _Optional[_Union[CaptureMode, str]] = ..., attributes: _Optional[_Mapping[str, AttrValue]] = ..., sdk: _Optional[_Union[Sdk, _Mapping]] = ..., replay: _Optional[_Union[ReplayInfo, _Mapping]] = ..., workflow_start: _Optional[_Union[WorkflowStart, _Mapping]] = ..., workflow_end: _Optional[_Union[WorkflowEnd, _Mapping]] = ..., model_request: _Optional[_Union[ModelRequest, _Mapping]] = ..., model_response: _Optional[_Union[ModelResponse, _Mapping]] = ..., tool_start: _Optional[_Union[ToolStart, _Mapping]] = ..., tool_end: _Optional[_Union[ToolEnd, _Mapping]] = ..., retrieval_start: _Optional[_Union[RetrievalStart, _Mapping]] = ..., retrieval_end: _Optional[_Union[RetrievalEnd, _Mapping]] = ..., memory_op: _Optional[_Union[MemoryOp, _Mapping]] = ..., state_change: _Optional[_Union[StateChange, _Mapping]] = ..., cache_op: _Optional[_Union[CacheOp, _Mapping]] = ..., router: _Optional[_Union[RouterDecision, _Mapping]] = ..., validation: _Optional[_Union[Validation, _Mapping]] = ..., clock_read: _Optional[_Union[ClockRead, _Mapping]] = ..., random_draw: _Optional[_Union[RandomDraw, _Mapping]] = ..., uuid_gen: _Optional[_Union[UuidGen, _Mapping]] = ..., env_read: _Optional[_Union[EnvRead, _Mapping]] = ..., input_await: _Optional[_Union[ExternalInputAwait, _Mapping]] = ..., input: _Optional[_Union[ExternalInput, _Mapping]] = ..., step_start: _Optional[_Union[StepStart, _Mapping]] = ..., step_end: _Optional[_Union[StepEnd, _Mapping]] = ..., error: _Optional[_Union[ErrorRaised, _Mapping]] = ..., log: _Optional[_Union[Log, _Mapping]] = ..., sync: _Optional[_Union[SyncPoint, _Mapping]] = ..., checkpoint: _Optional[_Union[CheckpointRef, _Mapping]] = ..., register_boundary: _Optional[_Union[RegisterBoundary, _Mapping]] = ..., model_stream_chunk: _Optional[_Union[ModelStreamChunk, _Mapping]] = ..., raw_body: _Optional[_Union[RawBody, _Mapping]] = ..., uninstrumented_io: _Optional[_Union[UninstrumentedIO, _Mapping]] = ...) -> None: ...
 
 class AttrValue(_message.Message):
     __slots__ = ("s", "n", "b")
@@ -227,14 +233,18 @@ class BlobRef(_message.Message):
     def __init__(self, digest: _Optional[bytes] = ..., size_bytes: _Optional[int] = ..., preview: _Optional[str] = ...) -> None: ...
 
 class DataRef(_message.Message):
-    __slots__ = ("event_id", "field_path", "transform")
+    __slots__ = ("event_id", "field_path", "transform", "kind", "detail")
     EVENT_ID_FIELD_NUMBER: _ClassVar[int]
     FIELD_PATH_FIELD_NUMBER: _ClassVar[int]
     TRANSFORM_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_FIELD_NUMBER: _ClassVar[int]
     event_id: str
     field_path: str
     transform: str
-    def __init__(self, event_id: _Optional[str] = ..., field_path: _Optional[str] = ..., transform: _Optional[str] = ...) -> None: ...
+    kind: str
+    detail: str
+    def __init__(self, event_id: _Optional[str] = ..., field_path: _Optional[str] = ..., transform: _Optional[str] = ..., kind: _Optional[str] = ..., detail: _Optional[str] = ...) -> None: ...
 
 class Redaction(_message.Message):
     __slots__ = ("json_path", "detector")
@@ -301,7 +311,7 @@ class Metrics(_message.Message):
     def __init__(self, duration_ms: _Optional[float] = ..., cost_usd: _Optional[float] = ..., tokens_in: _Optional[int] = ..., tokens_out: _Optional[int] = ..., tokens_cached: _Optional[int] = ..., ttft_ms: _Optional[float] = ..., retry_index: _Optional[int] = ...) -> None: ...
 
 class RegisterBoundary(_message.Message):
-    __slots__ = ("boundary_id", "determinism", "effect", "schema_hash", "capabilities")
+    __slots__ = ("boundary_id", "determinism", "effect", "schema_hash", "capabilities", "source", "registry_complete")
     class CapabilitiesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -314,12 +324,16 @@ class RegisterBoundary(_message.Message):
     EFFECT_FIELD_NUMBER: _ClassVar[int]
     SCHEMA_HASH_FIELD_NUMBER: _ClassVar[int]
     CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    REGISTRY_COMPLETE_FIELD_NUMBER: _ClassVar[int]
     boundary_id: str
     determinism: Determinism
     effect: Effect
     schema_hash: bytes
     capabilities: _containers.ScalarMap[str, str]
-    def __init__(self, boundary_id: _Optional[str] = ..., determinism: _Optional[_Union[Determinism, str]] = ..., effect: _Optional[_Union[Effect, str]] = ..., schema_hash: _Optional[bytes] = ..., capabilities: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    source: str
+    registry_complete: bool
+    def __init__(self, boundary_id: _Optional[str] = ..., determinism: _Optional[_Union[Determinism, str]] = ..., effect: _Optional[_Union[Effect, str]] = ..., schema_hash: _Optional[bytes] = ..., capabilities: _Optional[_Mapping[str, str]] = ..., source: _Optional[str] = ..., registry_complete: _Optional[bool] = ...) -> None: ...
 
 class WorkflowStart(_message.Message):
     __slots__ = ("call", "workflow_name", "tags", "env", "start_checkpoint_id", "env_manifest_digest", "framework", "framework_version")
@@ -441,16 +455,42 @@ class ModelRequest(_message.Message):
     def __init__(self, call: _Optional[_Union[BoundaryCall, _Mapping]] = ..., provider: _Optional[str] = ..., model_alias: _Optional[str] = ..., params: _Optional[_Union[SamplingParams, _Mapping]] = ..., tools_offered: _Optional[_Iterable[_Union[ToolSchemaRef, _Mapping]]] = ..., seed: _Optional[int] = ..., response_format: _Optional[_Union[Value, _Mapping]] = ..., stream: _Optional[bool] = ...) -> None: ...
 
 class ModelResponse(_message.Message):
-    __slots__ = ("result", "model_snapshot", "finish_reason", "tool_calls")
+    __slots__ = ("result", "model_snapshot", "finish_reason", "tool_calls", "provider_response_id", "api_version", "deployment", "snapshot_unavailable_reason")
     RESULT_FIELD_NUMBER: _ClassVar[int]
     MODEL_SNAPSHOT_FIELD_NUMBER: _ClassVar[int]
     FINISH_REASON_FIELD_NUMBER: _ClassVar[int]
     TOOL_CALLS_FIELD_NUMBER: _ClassVar[int]
+    PROVIDER_RESPONSE_ID_FIELD_NUMBER: _ClassVar[int]
+    API_VERSION_FIELD_NUMBER: _ClassVar[int]
+    DEPLOYMENT_FIELD_NUMBER: _ClassVar[int]
+    SNAPSHOT_UNAVAILABLE_REASON_FIELD_NUMBER: _ClassVar[int]
     result: BoundaryResult
     model_snapshot: str
     finish_reason: str
     tool_calls: _containers.RepeatedCompositeFieldContainer[ToolCallRequest]
-    def __init__(self, result: _Optional[_Union[BoundaryResult, _Mapping]] = ..., model_snapshot: _Optional[str] = ..., finish_reason: _Optional[str] = ..., tool_calls: _Optional[_Iterable[_Union[ToolCallRequest, _Mapping]]] = ...) -> None: ...
+    provider_response_id: str
+    api_version: str
+    deployment: str
+    snapshot_unavailable_reason: str
+    def __init__(self, result: _Optional[_Union[BoundaryResult, _Mapping]] = ..., model_snapshot: _Optional[str] = ..., finish_reason: _Optional[str] = ..., tool_calls: _Optional[_Iterable[_Union[ToolCallRequest, _Mapping]]] = ..., provider_response_id: _Optional[str] = ..., api_version: _Optional[str] = ..., deployment: _Optional[str] = ..., snapshot_unavailable_reason: _Optional[str] = ...) -> None: ...
+
+class ModelStreamChunk(_message.Message):
+    __slots__ = ("ordinal", "delta_type", "delta", "cumulative_digest", "offset_ms", "final", "cancellation")
+    ORDINAL_FIELD_NUMBER: _ClassVar[int]
+    DELTA_TYPE_FIELD_NUMBER: _ClassVar[int]
+    DELTA_FIELD_NUMBER: _ClassVar[int]
+    CUMULATIVE_DIGEST_FIELD_NUMBER: _ClassVar[int]
+    OFFSET_MS_FIELD_NUMBER: _ClassVar[int]
+    FINAL_FIELD_NUMBER: _ClassVar[int]
+    CANCELLATION_FIELD_NUMBER: _ClassVar[int]
+    ordinal: int
+    delta_type: str
+    delta: Value
+    cumulative_digest: bytes
+    offset_ms: float
+    final: bool
+    cancellation: str
+    def __init__(self, ordinal: _Optional[int] = ..., delta_type: _Optional[str] = ..., delta: _Optional[_Union[Value, _Mapping]] = ..., cumulative_digest: _Optional[bytes] = ..., offset_ms: _Optional[float] = ..., final: _Optional[bool] = ..., cancellation: _Optional[str] = ...) -> None: ...
 
 class ToolStart(_message.Message):
     __slots__ = ("call", "tool_name", "tool_call_id", "kind", "schema_hash", "mcp")
@@ -766,6 +806,26 @@ class SyncPoint(_message.Message):
     happens_before: _containers.RepeatedScalarFieldContainer[str]
     def __init__(self, happens_before: _Optional[_Iterable[str]] = ...) -> None: ...
 
+class RawBody(_message.Message):
+    __slots__ = ("type_url", "value")
+    TYPE_URL_FIELD_NUMBER: _ClassVar[int]
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    type_url: str
+    value: bytes
+    def __init__(self, type_url: _Optional[str] = ..., value: _Optional[bytes] = ...) -> None: ...
+
+class UninstrumentedIO(_message.Message):
+    __slots__ = ("file", "line", "host", "detail")
+    FILE_FIELD_NUMBER: _ClassVar[int]
+    LINE_FIELD_NUMBER: _ClassVar[int]
+    HOST_FIELD_NUMBER: _ClassVar[int]
+    DETAIL_FIELD_NUMBER: _ClassVar[int]
+    file: str
+    line: int
+    host: str
+    detail: str
+    def __init__(self, file: _Optional[str] = ..., line: _Optional[int] = ..., host: _Optional[str] = ..., detail: _Optional[str] = ...) -> None: ...
+
 class CheckpointRef(_message.Message):
     __slots__ = ("checkpoint_id", "kind", "cas_digest")
     CHECKPOINT_ID_FIELD_NUMBER: _ClassVar[int]
@@ -825,7 +885,7 @@ class MemorySnapshot(_message.Message):
     def __init__(self, full_dump: _Optional[_Union[Value, _Mapping]] = ..., cofr: _Optional[_Union[CofrEntries, _Mapping]] = ..., external: _Optional[_Union[ExternalRef, _Mapping]] = ...) -> None: ...
 
 class CofrEntries(_message.Message):
-    __slots__ = ("entries",)
+    __slots__ = ("entries", "misses", "scans")
     class EntriesEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -834,8 +894,22 @@ class CofrEntries(_message.Message):
         value: Value
         def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[Value, _Mapping]] = ...) -> None: ...
     ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    MISSES_FIELD_NUMBER: _ClassVar[int]
+    SCANS_FIELD_NUMBER: _ClassVar[int]
     entries: _containers.MessageMap[str, Value]
-    def __init__(self, entries: _Optional[_Mapping[str, Value]] = ...) -> None: ...
+    misses: _containers.RepeatedScalarFieldContainer[str]
+    scans: _containers.RepeatedCompositeFieldContainer[ScanRecord]
+    def __init__(self, entries: _Optional[_Mapping[str, Value]] = ..., misses: _Optional[_Iterable[str]] = ..., scans: _Optional[_Iterable[_Union[ScanRecord, _Mapping]]] = ...) -> None: ...
+
+class ScanRecord(_message.Message):
+    __slots__ = ("predicate", "result_keys", "result_digest")
+    PREDICATE_FIELD_NUMBER: _ClassVar[int]
+    RESULT_KEYS_FIELD_NUMBER: _ClassVar[int]
+    RESULT_DIGEST_FIELD_NUMBER: _ClassVar[int]
+    predicate: Value
+    result_keys: _containers.RepeatedScalarFieldContainer[str]
+    result_digest: bytes
+    def __init__(self, predicate: _Optional[_Union[Value, _Mapping]] = ..., result_keys: _Optional[_Iterable[str]] = ..., result_digest: _Optional[bytes] = ...) -> None: ...
 
 class ExternalRef(_message.Message):
     __slots__ = ("store_version",)

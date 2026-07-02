@@ -77,6 +77,30 @@ def test_unattributed_connect_produces_fact_and_warn_log():
     assert "uninstrumented socket.connect" in log_events[0].log.message
 
 
+def test_unattributed_connect_emits_uninstrumented_io_event():
+    """A-R1.10: the socket audit must emit a typed `UninstrumentedIO` POINT
+    event (not just a human-readable warn log) so the score's
+    UNINSTRUMENTED_NETWORK deduction always carries an actionable fix path."""
+    transport = _init_with_recording(mode="record", socket_audit=True)
+    with tracelens.workflow("wf"):
+        _simulate_connect()
+
+    tracelens.flush(timeout_s=2.0)
+    events = transport.events()
+    io_events = [e for e in events if e.WhichOneof("body") == "uninstrumented_io"]
+    assert len(io_events) == 1
+    io_event = io_events[0].uninstrumented_io
+    assert io_event.file
+    assert io_event.line > 0
+    assert io_event.host == "127.0.0.1"
+    assert "uninstrumented socket.connect" in io_event.detail
+    assert io_events[0].determinism == tlp_pb2.NONDETERMINISTIC
+
+    # The human-readable warn-once log side is kept alongside the typed event.
+    log_events = [e for e in events if e.WhichOneof("body") == "log"]
+    assert len(log_events) == 1
+
+
 def test_repeated_connect_at_same_site_only_warns_once():
     transport = _init_with_recording(mode="record", socket_audit=True)
     with tracelens.workflow("wf") as wf:
@@ -89,6 +113,8 @@ def test_repeated_connect_at_same_site_only_warns_once():
     tracelens.flush(timeout_s=2.0)
     log_events = [e for e in transport.events() if e.WhichOneof("body") == "log"]
     assert len(log_events) == 1  # only the FIRST occurrence warns
+    io_events = [e for e in transport.events() if e.WhichOneof("body") == "uninstrumented_io"]
+    assert len(io_events) == 1  # only the FIRST occurrence emits the typed event
 
 
 def test_socket_audit_disabled_produces_no_fact():

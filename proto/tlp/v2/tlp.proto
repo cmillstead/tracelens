@@ -109,6 +109,9 @@ message Event {
     SyncPoint sync = 43;
     CheckpointRef checkpoint = 44;
     RegisterBoundary register_boundary = 45;
+    ModelStreamChunk model_stream_chunk = 46;   // A-R1.1
+    RawBody raw_body = 47;                      // A-R1.3
+    UninstrumentedIO uninstrumented_io = 48;    // A-R1.10
   }
 }
 
@@ -160,6 +163,8 @@ message DataRef {
   string event_id = 1;
   string field_path = 2; // JSONPath into that event's captured value
   string transform = 3;  // identity | template:<hash> | slice | json-path | tostring | unknown
+  string kind = 4;        // A-R1.4: data | control | order; empty = data
+  string detail = 5;      // A-R1.4: e.g. template variable name, slice range
 }
 
 message Redaction {
@@ -173,7 +178,13 @@ message Redaction {
 
 message BoundaryCall {
   string boundary_id = 1;      // "<class>:<namespace>.<name>"
-  uint32 invocation_index = 2; // nth START of this boundary in the trace; ledger key
+  // nth START of this boundary_id BY THIS ACTOR within the trace (per-actor
+  // ordinal, [DECISION R1] SPEC_2 §7.2 as amended) — a global cross-actor
+  // counter races under concurrency, producing nondeterministic indices
+  // across runs. Ledger key = (boundary_id, actor lineage, invocation_index),
+  // verified by the input digest; digest-first matching within a boundary is
+  // the recovery path, cursor/LCS alignment is recovery-of-last-resort only.
+  uint32 invocation_index = 2;
   Value input = 3;             // complete canonical input
 }
 
@@ -209,6 +220,8 @@ message RegisterBoundary {
   Effect effect = 3;
   bytes schema_hash = 4;          // sha256 of the boundary's I/O schema, if any
   map<string, string> capabilities = 5; // reserved extension point
+  string source = 6;              // A-R1.7: static | dynamic | discovered
+  bool registry_complete = 7;     // A-R1.7: per-trace flag; gates dead-tool rule
 }
 
 // ---------------------------------------------------------------------------
@@ -288,6 +301,23 @@ message ModelResponse {
   string model_snapshot = 2;   // RESOLVED, e.g. "gpt-4o-2024-08-06"
   string finish_reason = 3;    // stop | length | tool_use | content_filter | error
   repeated ToolCallRequest tool_calls = 4;
+  // A-R1.9: model snapshot fallbacks — when the provider can't/won't resolve
+  // model_snapshot, these let the score soften MISSING_MODEL_PINS to -2.
+  string provider_response_id = 5;
+  string api_version = 6;
+  string deployment = 7;
+  string snapshot_unavailable_reason = 8;
+}
+
+// A-R1.1: streaming model call chunk (POINT event on the model span).
+message ModelStreamChunk {
+  uint32 ordinal = 1;
+  string delta_type = 2;
+  Value delta = 3;
+  bytes cumulative_digest = 4;
+  double offset_ms = 5;
+  bool final = 6;
+  string cancellation = 7;
 }
 
 // ---------------------------------------------------------------------------
@@ -498,6 +528,24 @@ message SyncPoint {
   repeated string happens_before = 1; // event_ids this point synchronizes after
 }
 
+// A-R1.3: forward-compat wrapper for unknown/newer body types when emitting
+// to a server on an older schema. Stores MUST persist original event bytes
+// regardless, so no proto3-JSON path can drop unknown oneof members.
+message RawBody {
+  string type_url = 1;
+  bytes value = 2;
+}
+
+// A-R1.10: uninstrumented I/O evidence -- replaces the log-warn-only
+// convention so the score's UNINSTRUMENTED_NETWORK deduction always carries
+// an actionable fix path.
+message UninstrumentedIO {
+  string file = 1;
+  uint32 line = 2;
+  string host = 3;
+  string detail = 4;
+}
+
 // ---------------------------------------------------------------------------
 // Checkpoints & environment (SPEC_2 §7.6)
 // ---------------------------------------------------------------------------
@@ -532,6 +580,14 @@ message MemorySnapshot {
 
 message CofrEntries {
   map<string, Value> entries = 1; // key -> value at first read, pre-any-workflow-write
+  repeated string misses = 2;     // A-R1.5: keys read and absent -- absence is state
+  repeated ScanRecord scans = 3;  // A-R1.5: predicate + result-key-set + digest
+}
+
+message ScanRecord {
+  Value predicate = 1;
+  repeated string result_keys = 2;
+  bytes result_digest = 3;
 }
 
 message ExternalRef {

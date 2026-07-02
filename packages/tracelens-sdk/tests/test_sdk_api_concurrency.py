@@ -8,6 +8,7 @@ import concurrent.futures
 import threading
 
 import tracelens
+from tracelens import context
 from tracelens.client import Client
 from tracelens.config import Config
 from tracelens_core.generated.tlp.v2 import tlp_pb2
@@ -129,4 +130,54 @@ def test_invocation_index_isolated_across_concurrent_traces_with_copy_context():
 
     assert len(by_trace) == 2  # two distinct trace_ids, one per thread
     for indices in by_trace.values():
+        assert sorted(indices) == [0, 1, 2, 3, 4]
+
+
+def test_invocation_index_is_per_actor_within_a_single_trace():
+    """SPEC_2 §7.2 [DECISION R1] (C2 fix): a global per-trace-only ordinal
+    races under concurrency. Two actors emitting the SAME boundary_id inside
+    ONE trace must EACH get their own 0,1,2,... sequence, regardless of
+    interleaving -- this is the new test proving the per-actor race fix."""
+    transport = _init_with_recording()
+
+    barrier = threading.Barrier(2)
+
+    with tracelens.workflow("shared-trace") as wf:
+        trace_id = wf.trace_id
+
+        def body(actor_name: str) -> None:
+            token = context.set_actor(actor_name)
+            try:
+                barrier.wait()  # maximize interleaving between the two actors
+                for _ in range(5):
+                    tracelens.cache_hit("shared-namespace", "k")
+            finally:
+                context.reset_context(token)
+
+        # copy_context() must be taken on the MAIN thread (inside the active
+        # workflow context) for each worker -- contextvars are thread-local,
+        # so capturing the snapshot from inside the spawned thread would see
+        # an empty/fresh context, not the workflow's trace.
+        snapshots = [tracelens.copy_context() for _ in range(2)]
+        threads = [
+            threading.Thread(target=snapshots[0].run, args=(body, "task:planner-1")),
+            threading.Thread(target=snapshots[1].run, args=(body, "task:planner-2")),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+    tracelens.flush(timeout_s=2.0)
+    events = transport.events()
+    cache_events = [
+        e for e in events if e.WhichOneof("body") == "cache_op" and e.trace_id == trace_id
+    ]
+
+    by_actor: dict[str, list[int]] = {}
+    for e in cache_events:
+        by_actor.setdefault(e.actor_id, []).append(e.cache_op.call.invocation_index)
+
+    assert len(by_actor) == 2  # two distinct actors, one trace
+    for indices in by_actor.values():
         assert sorted(indices) == [0, 1, 2, 3, 4]

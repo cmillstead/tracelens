@@ -382,7 +382,9 @@ def workflow(
         tlp_pb2.WorkflowStart(
             call=tlp_pb2.BoundaryCall(
                 boundary_id=boundary_id,
-                invocation_index=context.next_invocation_index(boundary_id, trace_ctx.trace_id),
+                invocation_index=context.next_invocation_index(
+                    boundary_id, trace_ctx.trace_id, trace_ctx.actor_id
+                ),
                 input=input_value,
             ),
             workflow_name=name,
@@ -584,7 +586,8 @@ def step(
 
     cfg = _config
     capture_content = cfg.capture_content if cfg is not None else True
-    trace_id = context.get_context().trace_id
+    step_ctx = context.get_context()
+    trace_id = step_ctx.trace_id
 
     resolved_determinism = determinism if determinism is not None else "nondeterministic"
     resolved_effect = effect if effect is not None else "external"
@@ -595,7 +598,9 @@ def step(
         tlp_pb2.StepStart(
             call=tlp_pb2.BoundaryCall(
                 boundary_id=boundary_id,
-                invocation_index=context.next_invocation_index(boundary_id, trace_id),
+                invocation_index=context.next_invocation_index(
+                    boundary_id, trace_id, step_ctx.actor_id
+                ),
                 input=input_value,
             )
         ),
@@ -673,7 +678,13 @@ def step_fn(name: str) -> Callable[[_F], _F]:
 
 
 def _next_index(boundary_id: str) -> int:
-    return context.next_invocation_index(boundary_id, context.get_context().trace_id)
+    """Per-actor invocation index for `boundary_id` (SPEC_2 §7.2 [DECISION
+    R1]). trace_id and actor_id are both taken from the CURRENT execution
+    context at call time -- never hardcoded -- so two actors emitting the
+    same boundary_id concurrently within one trace each get their own
+    0,1,2,... sequence (CLAUDE.md rule 3 / C2 fix)."""
+    ctx = context.get_context()
+    return context.next_invocation_index(boundary_id, ctx.trace_id, ctx.actor_id)
 
 
 def _capture_content() -> bool:
