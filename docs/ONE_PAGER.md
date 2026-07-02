@@ -1,4 +1,4 @@
-# TraceLens, in Plain English
+# Efference, in Plain English
 
 ## The problem
 
@@ -11,13 +11,18 @@ of logs — timestamps and text dumps you have to read line by line, hoping the 
 somewhere. There's no way to actually re-run what happened and watch it fail again in front of
 you.
 
-## What TraceLens does
+## What Efference does
 
-TraceLens records everything an AI workflow touches while it runs: every call to a model, every
+Efference records everything an AI workflow touches while it runs: every call to a model, every
 tool it invokes, every database or document lookup, even incidental things like what time the
 system thought it was or which random numbers it drew. All of this is captured as one complete,
 ordered record of the run — like a flight recorder for an aircraft, but for a piece of software
 that made a string of decisions.
+
+The name comes from neuroscience: an "efference copy" is the record your brain keeps of
+every command it sends to your muscles, kept specifically so it can compare what it intended
+against what actually happened and notice the difference. That is, almost exactly, what this
+product does for AI systems.
 
 ## The signature capability
 
@@ -56,5 +61,4 @@ adds what larger companies need for compliance and security.
 ## Status
 
 The core recording engine and the SDK that captures events are built and tested. The visual
-interface and the hardening needed to make replay reliable are still in progress. The working
-name is TraceLens; it may eventually be renamed "Efference."
+interface and the hardening needed to make replay reliable are still in progress.
