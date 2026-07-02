@@ -1,29 +1,31 @@
 # Current Milestone
 
-**Active:** S1.4 — local server (ingest, SQLite store, finalization, score wiring)
+**Active:** S1.5 — Timeline UI (trace list, canvas timeline, inspector, live view)
 
-Done: S1.1 (scaffold) · S1.2 (TLP/2 core, 90 tests) · S1.3 (SDK observe+record, 224
-tests total: context/lamport propagation, buffering client with never-crash guarantees,
-http/file/stdout transports with spool fallback, full public API, WORKFLOW_START
-checkpoint assembly, prompt() provenance via TrackedStr, COFR memory proxy, clock/rng/
-uuid capture + opt-in patches, retroactive record buffer with failure/sample triggers,
-socket audit hook, examples/record_demo integration-checked).
+Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306):
+ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
+with replayability scoring, query API (/api/v2 traces|events|score|meta), WS live tail,
+`tracelens ui` CLI, spool import. E2E: record_demo → server → queryable trace, score 96/sound.
 
-S1.4 items (reading list: SPEC_4 §12–14 + SPEC_2 §7.1–7.3; see docs/spec/MASTER_SPEC.md):
-- [ ] Add Batch message to tlp.proto (additive) + protobuf ingest content-type;
-      http transport switches to it (currently JSON array per documented deferral)
-- [ ] FastAPI app factory + POST /v1/events (validation, 207 partial failure, enrichment:
-      received_at, cost via tracelens_core.cost)
-- [ ] PUT/HEAD /v1/blobs/{sha256} backed by tracelens_core.cas.FileBlobStore
-- [ ] SQLite TraceStore per SPEC_4 §13.2 DDL + migrations runner
-- [ ] Trace finalization job (workflow END or idle timeout): TraceSummary + score via
-      tracelens_core.score (facts from events incl. audit log-warns)
-- [ ] GET /api/v2 trace endpoints (traces list/detail/events/score) + WS live tail
-- [ ] `tracelens ui` CLI entry boots the server (no UI bundle yet — API only)
-- [ ] Spool import on startup (SDK file-transport fallback ingestion)
+Known polish items (do NOT lose):
+- [ ] SDK should emit RegisterBoundary for its own built-ins (workflow:*, memory:* via
+      wrap_memory, step declarations) — currently costs every trace −2/boundary as
+      UNSPECIFIED (demo scores 96 instead of 100)
+- [ ] Dedicated error codes for event-oversize vs batch-oversize vs blob-oversize and
+      blob write-integrity (TLP-4003/4005 currently reused; add to SPEC_8 appendix same PR)
+- [ ] uncaptured_nondeterminism + unsynced_concurrent_writes facts wired but never set
+      (need detection signals; SPEC_2 §7.5/A-R1.6)
 
-Exit criteria: record_demo app pointed at the running server (http transport) produces
-a queryable trace via GET /api/v2/.../traces/{id} with a computed ReplayabilityManifest;
-storage conformance suite green on SQLite; 207 semantics tested.
+S1.5 items (reading list: SPEC_6 §21 + SPEC_4 §14; see docs/spec/MASTER_SPEC.md):
+- [ ] Vite + React 18 + TS scaffold under ui/, built bundle served by FastAPI at /
+- [ ] Design tokens + dark/light themes per SPEC_6 §21.1
+- [ ] Trace list (virtualized, filters, aggregate strip placeholder, ScoreRing)
+- [ ] Trace detail: canvas waterfall timeline, SpanTree, Inspector tabs (Overview/Input/
+      Output/Raw/Provenance), payload renderers (chat messages, doc lists)
+- [ ] Live view over WS; onboarding empty state with live first-event flip
+- [ ] Playwright e2e on demo data; `tracelens ui` opens browser to working UI
 
-Next: S1.5 (Timeline UI) or S1.6 (adapters wave 1) — order per SPEC_8 §28.
+Exit criteria: golden-demo trace fully inspectable in browser at 60fps; onboarding
+empty-state flip works; Playwright suite green in CI.
+
+Next: S1.6 (adapters wave 1 + golden bundles — unlocks the verify gate).
