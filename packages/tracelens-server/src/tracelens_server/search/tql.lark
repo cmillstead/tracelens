@@ -1,0 +1,31 @@
+// TQL grammar — normative per SPEC_5 §20. The §20 example queries are the
+// acceptance tests (test_tql_acceptance.py, S1.7).
+?start: query
+query: expr (LOGIC expr)*
+?expr: NOT? (comparison | has_clause | "(" query ")")
+comparison: FIELD OP value
+has_clause: "has" "(" EVENT_TYPE ("," inner_query)? ")"
+inner_query: inner_comparison (LOGIC inner_comparison)*
+inner_comparison: INNER_FIELD OP value
+
+value: STRING | NUMBER | DURATION | MONEY | DATE | REL_TIME | list
+list: "(" value ("," value)* ")"
+
+FIELD: "status" | "workflow" | "env" | "tag" | "duration_ms" | "cost_usd"
+     | "tokens_in" | "tokens_out" | "model" | "provider" | "model_count"
+     | "started" | "session" | "replay_of" | "error_count" | "score" | "band"
+     | "capture_mode" | "boundary"
+INNER_FIELD: /[a-z_][a-z0-9_.]*/
+EVENT_TYPE: "model_call" | "tool" | "retrieval" | "router" | "validation"
+          | "memory" | "cache" | "state" | "error" | "input" | "step"
+OP: ">=" | "<=" | "!=" | "=" | ">" | "<" | "~" | "in"
+LOGIC: "and" | "or"
+NOT: "not"
+STRING: /"[^"]*"/
+NUMBER: /-?\d+(\.\d+)?/
+DURATION: /\d+(\.\d+)?(ms|s|m|h)/
+MONEY: /\$\d+(\.\d+)?/
+DATE: /\d{4}-\d{2}-\d{2}/
+REL_TIME: /-\d+(m|h|d)/
+%import common.WS
+%ignore WS
