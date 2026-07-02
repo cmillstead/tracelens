@@ -6,11 +6,11 @@ re-deriving them. Do not add fields casually: ledger keying is [DECISION R1].
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from enum import Enum
+from dataclasses import dataclass
+from enum import StrEnum
 
 
-class ReplayPolicy(str, Enum):
+class ReplayPolicy(StrEnum):
     """Per-boundary behavior when a call is dirty/overridden or diverges."""
 
     SERVE_RECORDED = "serve_recorded"  # default for divergence (A-R1)
@@ -19,7 +19,7 @@ class ReplayPolicy(str, Enum):
     PROMPT = "prompt"  # harness asks the human
 
 
-class BoundaryPolicyClass(str, Enum):
+class BoundaryPolicyClass(StrEnum):
     """A-R1.12: models are their own policy category."""
 
     MODEL = "model"  # re-execution permitted under max_cost_usd budget
@@ -37,7 +37,7 @@ class LedgerKey:
     invocation_index: int  # per (boundary, actor) ordinal
 
 
-class DivergenceKind(str, Enum):
+class DivergenceKind(StrEnum):
     INPUT_MISMATCH = "input_mismatch"  # key hit, digest differs (code drift / nondeterminism)
     LEDGER_MISS = "ledger_miss"  # no entry (inserted call / COFR miss)
     BRANCH = "branch"  # router chose a path with no recorded subtree
