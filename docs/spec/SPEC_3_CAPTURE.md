@@ -99,3 +99,17 @@ Mechanisms: wrap/patch (idempotent monkey-patching via `instrument()`) or native
 Each adapter ships a runnable example in `examples/` whose recorded output is a **golden bundle** (§27) — the adapter's acceptance test and the demo data.
 
 ---
+
+---
+
+## Amendments — Cross-Model Review R2 (2026-07-02)
+
+**A-R2.1 No dangling CAS refs.** A BlobRef may be emitted ONLY for content that has
+been durably stored (local CAS dir or acknowledged PUT /v1/blobs). Until the SDK
+ships its uploader (S1.7), store-less capture keeps values INLINE up to the
+wire-safe limit (256 KiB) and marks larger values capture_incomplete=true — an
+honest hole instead of a lying reference. Conformance test required.
+
+**Status tags (R2/M4):** transport="sqlite" ships S1.7; instrument() targets beyond
+"openai" ship S1.6+ per adapter; the TypeScript SDK ships S3.4. Everything else in
+§9 is implemented as of S1.4.

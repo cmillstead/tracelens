@@ -61,3 +61,16 @@ Trace data is hostile input everywhere (UI §21.9, explain §19). Secrets: provi
 10. **Authz:** matrix tests, every route × role. **Load:** locust ingest, k6 API, nightly.
 
 ---
+
+---
+
+## Amendments — Cross-Model Review R2 (2026-07-02)
+
+**A-R2.4 Explain egress control.** AI-explain sends trace content to an LLM
+provider — that is data egress. Cloud/EE: (a) explain is DISABLED until an org
+admin configures an approved provider endpoint; (b) permission `explain_external`
+(default: member+, org-configurable) is required when the provider is external to
+the deployment — viewers get explain only against in-deployment providers (e.g.
+ollama on-prem); (c) explain compaction applies the project's redaction rules
+before egress; (d) audit log already records questions — it additionally records
+the provider endpoint used.

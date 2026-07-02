@@ -2,6 +2,10 @@
 
 # Part IV — Server & Data
 
+> Implementation status note (R2/M3): this part describes the TARGET surface;
+> build order and current status live in docs/MILESTONE.md per SPEC_8 §28.
+> Divergence-from-target is tracked there, not silently in code.
+
 ## 12. Ingestion
 
 `POST /v1/events`: ≤1000 events, ≤8 MiB gzipped, protobuf or JSON. Pipeline: auth (cloud) → envelope validation → enrichment (stamp `received_at`; compute `cost_usd` from `pricing.json` by provider+model_snapshot if missing; clamp attributes) → write (local: direct batch insert; cloud: XADD `ingest:{org}`). Partial-failure `207 {"accepted": N, "rejected": [{index, error}]}` — never reject a batch for one bad event. `PUT /v1/blobs/{sha256}` CAS upload (≤128 MiB, existence-check dedupe). Rate limits (cloud): token bucket per key, 5k events/s burst 20k → `429 + Retry-After`. ingest-worker: consumer group, 5k/1s batches, single multi-row insert, ack after commit, DLQ after 5 attempts. Finalization job: on workflow END or idle timeout → compute TraceSummary + ReplayabilityManifest, upsert summary row.
@@ -155,3 +159,23 @@ GET/POST /api/v2/projects ;  GET /api/v2/meta               # version, backend, 
 **Auth:** local none (binds 127.0.0.1; `--auth token` optional). Cloud: session JWT (httpOnly) for UI; API keys `tl_live_/tl_test_` sha256-stored, scopes `ingest|read|admin` (ingest keys cannot read).
 
 ---
+
+---
+
+## Amendments — Cross-Model Review R2 (2026-07-02)
+
+**A-R2.2 Scoped blob reads.** Blob read endpoint is
+`GET /api/v2/projects/{p}/blobs/{sha256}`; authorization requires the digest to be
+referenced by an event/checkpoint/bundle within a project the caller can read. The
+CAS itself remains globally deduplicated INTERNALLY; scoping is an access-control
+property, not a storage property. The unscoped route is removed. (Cloud: a leaked
+digest must not be a read capability.)
+
+**A-R2.3 Cost at finalization.** Authoritative cost_usd computation happens at
+trace finalization (whole-trace pairing of request/response, provider from the
+request event). Ingest-time same-batch enrichment is retained as a fast path only;
+lens queries MUST read the finalized values.
+
+**JSON dialect [DECISION R2].** proto3 JSON with PRESERVED field names (snake_case)
+is the single dialect for: the JSON ingest body, API responses, WS frames, JSONL
+spool, golden fixtures, and UI types. lowerCamel proto3-JSON is not accepted.

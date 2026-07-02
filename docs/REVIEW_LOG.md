@@ -28,3 +28,21 @@ Verdicts (nothing merged silently):
 
 Vision impact: none — all accepted findings harden mechanics; premises (immutable trace,
 replay-first, lenses, score-gated honesty, gates) unchanged and survived adversarial review.
+
+
+## R2 — Cross-model review (GPT/Codex, repo-aware), 2026-07-02
+
+Packet: SPEC_3/4/6/7 + drift audit against implementation. Verdicts:
+
+| # | Finding | Verdict | Disposition |
+|---|---|---|---|
+| C1 | SDK emits BlobRefs for content never uploaded (dangling CAS refs) | **Accept (critical)** | A-R2.1: no BlobRef without stored content — inline up to wire-safe limit, else capture_incomplete until SDK uploader lands (S1.7 item); conformance test |
+| C2 | Retro-record traces score 0 (lifecycle events left OBSERVE) | **Accept (critical)** | Code fix: triggered flush rewrites the ENTIRE trace incl. workflow_start/end to RECORD; regression test |
+| C3 | Blob GET globally addressable by digest (cross-tenant read in cloud) | **Accept (critical)** | A-R2.2: blob reads project-scoped (/api/v2/projects/{p}/blobs/{digest}), authz via project blob-ref existence; CAS dedupe stays internal |
+| M1 | Adapter START/END don't share span_id | **Accept** | Adapter mints one span for the model call pair; golden regenerated deliberately |
+| M2 | Cost enrichment same-batch only | **Accept-modified** | A-R2.3: authoritative cost computation at finalization (whole-trace view); ingest same-batch kept as fast path |
+| M3 | Spec API surface broader than implementation | **Reject** | Staged building by design (SPEC_8 §28); MILESTONE.md is the status ledger. SPEC_4 header now says so explicitly |
+| M4 | SPEC_3 overclaims unshipped surface | **Accept-modified** | Milestone tags added to unshipped items (sqlite transport S1.7, instrument targets S1.6+, TS SDK S3.4); surface not removed — spec is target-state |
+| M5 | Explain = LLM egress path; viewers can trigger it | **Accept** | A-R2.4: external explain providers require org approval; permission `explain_external` distinct from read; local providers exempt; compaction respects project redaction rules |
+| Minor | UI/API JSON casing drift (snake_case vs lowerCamel) | **Accept** | **[DECISION R2]** proto3-JSON with preserved (snake_case) field names is THE dialect everywhere: API, spool, golden, UI types. UI files fixed |
+| One change | Conformance tests at package boundaries | **Accept in spirit** | Conformance tests added with each fix; generated TS types remain S3.4 |
