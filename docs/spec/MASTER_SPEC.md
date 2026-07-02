@@ -18,6 +18,7 @@ The full specification is split into eight part-files under `spec/` so implement
 | `spec/SPEC_6_SURFACES.md` | Full UI (design system, lens navigation, all views, engineering notes), CLI | §21–22 |
 | `spec/SPEC_7_COMMERCIAL.md` | Cloud/Pro (tenancy, billing, collaboration, alerts, CI), Enterprise (SSO, RBAC, audit, compliance), security, performance targets, testing strategy | §23–27 |
 | `spec/SPEC_8_PLAN_RISK.md` | Stage-gated build plan (G1–G4 indispensability gates), risk register ("why this will fail"), mitigation playbook, deferred decisions, error codes | §28–31 + appendix |
+| `spec/SPEC_9_TELEMETRY.md` | G1 gate instrumentation: opt-in product telemetry (counts-never-content), gate metric definitions | §32–35 |
 
 ## Reading lists per stage (what to load, nothing more)
 
