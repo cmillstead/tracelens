@@ -15,6 +15,11 @@ Known polish items (do NOT lose):
       blob write-integrity (TLP-4003/4005 currently reused; add to SPEC_8 appendix same PR)
 - [ ] uncaptured_nondeterminism + unsynced_concurrent_writes facts wired but never set
       (need detection signals; SPEC_2 §7.5/A-R1.6)
+- [ ] PRIVACY: SDK `redact` config param exists but is NOT wired into the emit path —
+      connect tracelens_core.redaction.apply_profile before value capture (S1.7)
+- [ ] PRIVACY: document `standard` redaction as STRUCTURED-PII ONLY (regex detectors miss
+      names/addresses/free-text); default freeze profile for env=prod should be `strict`
+      until NER detection exists; note COFR captures data the workflow READ, beyond prompts
 
 Groundwork already committed for S1.5+ (do not reinvent; extend):
 - ui/src/theme/tokens.css (normative), ui/src/lib/api-types.ts,
