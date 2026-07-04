@@ -57,19 +57,27 @@ class FileBlobStore:
 
         dest = self._path_for(digest)
         dest_dir = os.path.dirname(dest)
-        os.makedirs(dest_dir, exist_ok=True)
-        fd, tmp_path = tempfile.mkstemp(dir=dest_dir, prefix=".tmp-")
+
+        def _open_tmp():
+            os.makedirs(dest_dir, exist_ok=True)
+            fd, path = tempfile.mkstemp(dir=dest_dir, prefix=".tmp-")
+            return os.fdopen(fd, "wb"), path
+
+        f, tmp_path = await asyncio.to_thread(_open_tmp)
         h = hashlib.sha256()
         try:
-            with os.fdopen(fd, "wb") as f:
-                async for chunk in stream:
-                    h.update(chunk)
-                    f.write(chunk)
+            async for chunk in stream:
+                h.update(chunk)
+                await asyncio.to_thread(f.write, chunk)
+            await asyncio.to_thread(f.close)
+            f = None
             actual = h.digest()
             if actual != digest:
                 raise IntegrityError(f"stream hashed to {actual.hex()}, expected {digest.hex()}")
             await asyncio.to_thread(os.rename, tmp_path, dest)
         except BaseException:
+            if f is not None:
+                await asyncio.to_thread(f.close)
             if await asyncio.to_thread(os.path.exists, tmp_path):
                 await asyncio.to_thread(os.unlink, tmp_path)
             raise

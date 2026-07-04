@@ -174,6 +174,44 @@ def test_non_json_input_degrades_without_crashing():
     assert b"NotJson" in value.inline
 
 
+def test_step_invalid_boundary_class_degrades_without_crashing():
+    transport = _init_with_recording()
+
+    with tracelens.workflow("wf"):
+        with tracelens.step("bad-class", determinism="bogus", effect="sideways"):
+            pass
+
+    assert tracelens.flush(timeout_s=2.0) is True
+    events = transport.events()
+    step_reg = next(
+        e
+        for e in events
+        if e.WhichOneof("body") == "register_boundary"
+        and e.register_boundary.boundary_id == "step:bad-class"
+    )
+    step_start = next(
+        e
+        for e in events
+        if e.WhichOneof("body") == "step_start"
+        and e.step_start.call.boundary_id == "step:bad-class"
+    )
+
+    assert step_reg.register_boundary.determinism == tlp_pb2.DETERMINISM_UNSPECIFIED
+    assert step_reg.register_boundary.effect == tlp_pb2.EFFECT_UNSPECIFIED
+    assert step_start.determinism == tlp_pb2.DETERMINISM_UNSPECIFIED
+    assert step_start.effect == tlp_pb2.EFFECT_UNSPECIFIED
+
+
+def test_register_boundary_cache_clears_when_workflow_finishes():
+    _init_with_recording()
+
+    with tracelens.workflow("wf"):
+        with tracelens.step("s"):
+            pass
+
+    assert tracelens._registered_boundaries_by_trace == set()
+
+
 def test_workflow_end_status_failure_path_and_exception_reraised():
     _init_with_recording()
 

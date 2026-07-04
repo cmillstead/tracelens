@@ -82,39 +82,35 @@ def init(**config: object) -> None:
     global _client, _config
 
     resolved = resolve_config(**config)
-
-    # Reconfiguration must be exact: a second init() may turn patches on or
-    # off, so restore any old monkeypatches before installing for the new
-    # Config.
-    record.remove_patches()
+    if resolved.disabled:
+        resolved = Config(**{**resolved.__dict__, "transport": "none"})
+    new_client = Client(resolved)
 
     with _STATE_LOCK:
         old_client = _client
-        if resolved.disabled:
-            resolved = Config(**{**resolved.__dict__, "transport": "none"})
-        new_client = Client(resolved)
+        # Reconfiguration must be exact: a second init() may turn patches on or
+        # off, so restore old monkeypatches and install the new set while the
+        # SDK singleton state is serialized.
+        record.remove_patches()
+        _clear_registered_boundaries()
         _client = new_client
         _config = resolved
+        record.install_patches(resolved)
 
     if old_client is not None:
         old_client.shutdown()
-
-    # S1.3 part c context-scoped patches (SPEC_3 §9.3): installed at the end
-    # of init() (after _client/_config are set, so the patched functions see
-    # an active client immediately if they fire). Idempotent; see record.py's
-    # module docstring for why these are GLOBAL patches with CONTEXT-SCOPED
-    # effect.
-    record.install_patches(resolved)
 
 
 def shutdown() -> None:
     """Flush and stop the background flusher thread. Safe to call when
     uninitialized (no-op)."""
     global _client, _config
-    # S1.3 part c: remove context-scoped patches BEFORE clearing _client/_config
-    # (mirrors init()'s "install after state is set" ordering).
-    record.remove_patches()
     with _STATE_LOCK:
+        # S1.3 part c: remove context-scoped patches BEFORE clearing
+        # _client/_config (mirrors init()'s "install after state is set"
+        # ordering).
+        record.remove_patches()
+        _clear_registered_boundaries()
         client = _client
         _client = None
         _config = None
@@ -451,6 +447,8 @@ def _emit_register_boundary_once(
     trace_id = context.get_context().trace_id
     if not trace_id:
         return
+    determinism_enum, determinism_name = _boundary_determinism(determinism)
+    effect_enum, effect_name = _boundary_effect(effect)
     key = (trace_id, boundary_id)
     with _registered_boundary_lock:
         if key in _registered_boundaries_by_trace:
@@ -460,15 +458,40 @@ def _emit_register_boundary_once(
         "register_boundary",
         tlp_pb2.RegisterBoundary(
             boundary_id=boundary_id,
-            determinism=_DETERMINISM_ENUMS[determinism],
-            effect=_EFFECT_ENUMS[effect],
+            determinism=determinism_enum,
+            effect=effect_enum,
             source=source,
             registry_complete=registry_complete,
         ),
         phase="point",
-        determinism=determinism,
-        effect=effect,
+        determinism=determinism_name,
+        effect=effect_name,
     )
+
+
+def _boundary_determinism(value: str) -> tuple[int, str]:
+    enum = _DETERMINISM_ENUMS.get(value)
+    if enum is None:
+        _warn_once_plain(f"unknown determinism value {value!r}; using 'unspecified'")
+        return tlp_pb2.DETERMINISM_UNSPECIFIED, "unspecified"
+    return enum, value
+
+
+def _boundary_effect(value: str) -> tuple[int, str]:
+    enum = _EFFECT_ENUMS.get(value)
+    if enum is None:
+        _warn_once_plain(f"unknown effect value {value!r}; using 'unspecified'")
+        return tlp_pb2.EFFECT_UNSPECIFIED, "unspecified"
+    return enum, value
+
+
+def _clear_registered_boundaries(trace_id: str | None = None) -> None:
+    with _registered_boundary_lock:
+        if trace_id is None:
+            _registered_boundaries_by_trace.clear()
+            return
+        stale = {key for key in _registered_boundaries_by_trace if key[0] == trace_id}
+        _registered_boundaries_by_trace.difference_update(stale)
 
 
 # ---------------------------------------------------------------------------
@@ -654,6 +677,7 @@ def workflow(
                     for lifecycle_event in retro.filter_lifecycle_only(buffered_events):
                         client.emit(lifecycle_event)
 
+        _clear_registered_boundaries(trace_id)
         context.pop_span(span_token)
         context.reset_context(ctx_token)
 
@@ -796,6 +820,8 @@ def step(
 
     resolved_determinism = determinism if determinism is not None else "nondeterministic"
     resolved_effect = effect if effect is not None else "external"
+    _, resolved_determinism = _boundary_determinism(resolved_determinism)
+    _, resolved_effect = _boundary_effect(resolved_effect)
 
     _emit_register_boundary_once(
         boundary_id,
