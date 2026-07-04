@@ -1,0 +1,297 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
+import { Inspector } from "./components/Inspector.tsx";
+import { ScoreRing } from "./components/ScoreRing.tsx";
+import { TimelineCanvas } from "./components/TimelineCanvas.tsx";
+import { TraceList } from "./components/TraceList.tsx";
+import { getScore, getTrace, listTraces, liveUrl } from "./lib/api.ts";
+import type { TlpEvent, TraceSummary } from "./lib/api-types.ts";
+import { buildTraceModel, normalizeTlpEvent } from "./lib/trace-model.ts";
+
+const DEFAULT_PROJECT = "proj-1";
+
+interface RouteState {
+  project: string;
+  traceId: string | null;
+  lens: "traces" | "live";
+  spanId: string | null;
+}
+
+function parseRoute(): RouteState {
+  const url = new URL(window.location.href);
+  const parts = url.pathname.split("/").filter(Boolean);
+  const project = parts[0] === "p" && parts[1] ? parts[1] : DEFAULT_PROJECT;
+  const lens = parts.includes("live") ? "live" : "traces";
+  const traceId = parts[2] === "traces" && parts[3] ? parts[3] : null;
+  return { project, traceId, lens, spanId: url.searchParams.get("span") };
+}
+
+function useRouteState() {
+  const [route, setRoute] = useState(parseRoute);
+  useEffect(() => {
+    const onPop = () => setRoute(parseRoute());
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const navigate = useCallback((next: Partial<RouteState>) => {
+    const merged = { ...parseRoute(), ...next };
+    const path =
+      merged.lens === "live"
+        ? `/p/${merged.project}/live`
+        : merged.traceId
+          ? `/p/${merged.project}/traces/${merged.traceId}`
+          : `/p/${merged.project}/traces`;
+    const params = new URLSearchParams();
+    if (merged.spanId) params.set("span", merged.spanId);
+    const href = `${path}${params.size ? `?${params.toString()}` : ""}`;
+    window.history.pushState(null, "", href);
+    setRoute(parseRoute());
+  }, []);
+  return { route, navigate };
+}
+
+function useLive(project: string, onFirstTrace: (traceId: string | null) => void) {
+  const queryClient = useQueryClient();
+  const [frames, setFrames] = useState<unknown[]>([]);
+  const [connected, setConnected] = useState(false);
+
+  useEffect(() => {
+    const ws = new WebSocket(liveUrl(project));
+    ws.addEventListener("open", () => {
+      setConnected(true);
+      ws.send("{}");
+    });
+    ws.addEventListener("close", () => setConnected(false));
+    ws.addEventListener("message", (message) => {
+      const frame = JSON.parse(String(message.data)) as {
+        event?: TlpEvent;
+        trace_finalized?: TraceSummary;
+        type?: string;
+      };
+      if (frame.type === "ping") return;
+      setFrames((current) => [frame, ...current].slice(0, 80));
+      if (frame.event || frame.trace_finalized) {
+        queryClient.invalidateQueries({ queryKey: ["traces", project] });
+      }
+      if (frame.trace_finalized) onFirstTrace(frame.trace_finalized.trace_id);
+      else if (frame.event) onFirstTrace(frame.event.trace_id);
+    });
+    return () => ws.close();
+  }, [onFirstTrace, project, queryClient]);
+
+  return { connected, frames };
+}
+
+function durationLabel(trace: TraceSummary | null): string {
+  if (!trace?.duration_ms) return "--";
+  return trace.duration_ms < 1000
+    ? `${Math.round(trace.duration_ms)}ms`
+    : `${(trace.duration_ms / 1000).toFixed(2)}s`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Unknown TraceLens API error";
+}
+
+function ErrorState({ title, message }: { title: string; message: string }) {
+  return (
+    <main className="empty-state">
+      <div>
+        <p className="eyebrow">TraceLens API</p>
+        <h1>{title}</h1>
+        <p>{message}</p>
+      </div>
+    </main>
+  );
+}
+
+function EmptyState({ connected }: { connected: boolean }) {
+  return (
+    <main className="empty-state">
+      <div>
+        <p className="eyebrow">New project</p>
+        <h1>Waiting for the first trace</h1>
+        <p>
+          Start your app with the Python SDK; this screen flips as soon as the
+          first event arrives over the live channel.
+        </p>
+        <pre>{`import tracelens
+
+tracelens.init(project="proj-1")
+
+with tracelens.workflow("checkout", input={"order_id": "demo"}) as wf:
+    with tracelens.step("rank-offers") as step:
+        step.set_output({"offer": "starter"})
+    wf.set_output({"ok": True})`}</pre>
+        <span className={`live-dot${connected ? " live-dot--on" : ""}`}>
+          {connected ? "live channel connected" : "connecting live channel"}
+        </span>
+      </div>
+    </main>
+  );
+}
+
+function LivePanel({ frames, connected }: { frames: unknown[]; connected: boolean }) {
+  return (
+    <section className="live-panel">
+      <header>
+        <strong>Live</strong>
+        <span className={`live-dot${connected ? " live-dot--on" : ""}`}>
+          {connected ? "connected" : "disconnected"}
+        </span>
+      </header>
+      <div>
+        {frames.length === 0 ? (
+          <p>No live frames yet.</p>
+        ) : (
+          frames.map((frame, index) => (
+            <pre key={index} className="json-block">
+              {JSON.stringify(frame, null, 2)}
+            </pre>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function App() {
+  const { route, navigate } = useRouteState();
+  const onFirstTrace = useCallback((traceId: string | null) => {
+    if (traceId && !parseRoute().traceId) navigate({ lens: "traces", traceId });
+  }, [navigate]);
+  const { connected, frames } = useLive(route.project, onFirstTrace);
+
+  const tracesQuery = useQuery({
+    queryKey: ["traces", route.project],
+    queryFn: ({ signal }) => listTraces(route.project, signal),
+  });
+
+  const traces = tracesQuery.data?.data ?? [];
+  const selectedTraceId = route.traceId ?? traces[0]?.trace_id ?? null;
+  const detailQuery = useQuery({
+    queryKey: ["trace", route.project, selectedTraceId],
+    queryFn: ({ signal }) => getTrace(route.project, selectedTraceId!, signal),
+    enabled: selectedTraceId !== null,
+  });
+  const scoreQuery = useQuery({
+    queryKey: ["score", route.project, selectedTraceId],
+    queryFn: ({ signal }) => getScore(route.project, selectedTraceId!, signal),
+    enabled: selectedTraceId !== null,
+  });
+
+  const trace = detailQuery.data?.data.summary ?? traces.find((item) => item.trace_id === selectedTraceId) ?? null;
+  const events = detailQuery.data?.data.events ?? [];
+  const normalized = useMemo(() => events.map(normalizeTlpEvent), [events]);
+  const model = useMemo(() => buildTraceModel(normalized), [normalized]);
+  const selectedSpan = route.spanId
+    ? model.rows.find((span) => span.spanId === route.spanId) ?? model.rows[0] ?? null
+    : model.rows[0] ?? null;
+
+  if (tracesQuery.isError) {
+    return <ErrorState title="Could not load traces" message={errorMessage(tracesQuery.error)} />;
+  }
+
+  if (tracesQuery.isSuccess && traces.length === 0) {
+    return <EmptyState connected={connected} />;
+  }
+
+  return (
+    <div className="app-shell">
+      <aside className="rail" aria-label="Navigation">
+        <strong>TraceLens</strong>
+        <button
+          type="button"
+          className={route.lens === "traces" ? "active" : ""}
+          onClick={() => navigate({ lens: "traces" })}
+        >
+          Timeline
+        </button>
+        <button type="button" disabled>
+          Profiler
+        </button>
+        <button type="button" disabled>
+          Experiments
+        </button>
+        <button type="button" disabled>
+          Health
+        </button>
+        <button
+          type="button"
+          className={route.lens === "live" ? "active" : ""}
+          onClick={() => navigate({ lens: "live" })}
+        >
+          Live
+        </button>
+      </aside>
+      <TraceList
+        traces={traces}
+        selectedTraceId={selectedTraceId}
+        onSelect={(traceId) => navigate({ lens: "traces", traceId, spanId: null })}
+      />
+      <main className="workspace">
+        <header className="trace-header">
+          <div>
+            <p className="eyebrow">{route.project}</p>
+            <h1>{trace?.workflow_name || selectedTraceId || "Trace"}</h1>
+            <span>{trace?.trace_id}</span>
+          </div>
+          <div className="trace-header__stats">
+            <span className={`status-pill status-pill--${trace?.status ?? "UNKNOWN"}`}>
+              {trace?.status ?? "LOADING"}
+            </span>
+            <span>{durationLabel(trace)}</span>
+            <span>{trace?.event_count ?? 0} events</span>
+            <ScoreRing
+              score={scoreQuery.data?.data.manifest.score ?? trace?.score ?? null}
+              band={scoreQuery.data?.data.manifest.band ?? trace?.band ?? null}
+              deductions={scoreQuery.data?.data.manifest.deductions}
+            />
+            {scoreQuery.isError ? <span>Score unavailable</span> : null}
+          </div>
+        </header>
+        {route.lens === "live" ? (
+          <LivePanel frames={frames} connected={connected} />
+        ) : (
+          <>
+            {detailQuery.isError ? (
+              <div className="error-panel">
+                <strong>Could not load trace</strong>
+                <span>{errorMessage(detailQuery.error)}</span>
+              </div>
+            ) : detailQuery.isLoading ? (
+              <div className="skeleton">Loading trace…</div>
+            ) : (
+              <TimelineCanvas
+                model={model}
+                selectedSpanId={selectedSpan?.spanId ?? null}
+                onSelectSpan={(spanId) => navigate({ spanId })}
+              />
+            )}
+            <div className="detail-grid">
+              <section className="span-tree">
+                <header>SpanTree</header>
+                {model.rows.map((span) => (
+                  <button
+                    key={span.spanId}
+                    type="button"
+                    className={span.spanId === selectedSpan?.spanId ? "active" : ""}
+                    style={{ paddingLeft: `${8 + span.depth * 14}px` }}
+                    onClick={() => navigate({ spanId: span.spanId })}
+                  >
+                    <span className={`span-dot span-dot--${span.cls}`} />
+                    <span>{span.name}</span>
+                    {span.error ? <strong>error</strong> : null}
+                  </button>
+                ))}
+              </section>
+              <Inspector trace={trace} events={events} selectedSpan={selectedSpan} />
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  );
+}

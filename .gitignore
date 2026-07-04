@@ -4,6 +4,7 @@ __pycache__/
 .venv/
 dist/
 node_modules/
+*.tsbuildinfo
 .tracelens/
 *.esb
 .pytest_cache/

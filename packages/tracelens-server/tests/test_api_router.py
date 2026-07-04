@@ -42,6 +42,20 @@ def test_meta_endpoint(client):
     assert "version" in data
 
 
+def test_static_ui_bundle_is_served(client):
+    resp = client.get("/")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    assert "TraceLens" in resp.text
+
+
+def test_static_ui_bundle_supports_spa_deep_links(client):
+    resp = client.get("/p/proj-1/traces/trc-demo?span=span-demo")
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    assert "TraceLens" in resp.text
+
+
 def test_get_trace_not_found_returns_tlp_error(client):
     resp = client.get("/api/v2/projects/proj-1/traces/does-not-exist")
     assert resp.status_code == 404

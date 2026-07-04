@@ -17,7 +17,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from tracelens_core.cas import FileBlobStore
 
 from tracelens_server.api.router import router as api_router
@@ -32,6 +34,7 @@ from tracelens_server.ws.router import router as ws_router
 DEFAULT_DB_PATH = str(Path.home() / ".tracelens" / "tracelens.db")
 DEFAULT_BLOB_ROOT = str(Path.home() / ".tracelens" / "blobs")
 DEFAULT_SPOOL_DIR = str(Path.home() / ".tracelens" / "spool")
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def create_app(
@@ -72,6 +75,19 @@ def create_app(
     app.include_router(blobs_router)
     app.include_router(api_router)
     app.include_router(ws_router)
+    index_html = STATIC_DIR / "index.html"
+    assets_dir = STATIC_DIR / "assets"
+    if index_html.exists():
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=assets_dir), name="ui-assets")
+
+        @app.get("/")
+        @app.get("/{full_path:path}")
+        async def serve_ui(full_path: str = "") -> FileResponse:
+            if full_path.startswith(("api/", "v1/")):
+                raise HTTPException(status_code=404)
+            return FileResponse(index_html)
+
     return app
 
 

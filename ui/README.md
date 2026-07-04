@@ -1,15 +1,29 @@
 # TraceLens UI (S1.5)
 
-Judgment-dense groundwork is committed here (do not reinvent):
-- src/theme/tokens.css     — normative design tokens (SPEC_6 §21.1)
-- src/lib/api-types.ts     — API/event contract for the UI
-- src/components/Timeline.contract.md — canvas timeline implementation contract
+This is the local Timeline UI: React 18 + TypeScript + Vite, built into
+`../packages/tracelens-server/src/tracelens_server/static/` so `tracelens ui`
+serves the browser app and API on one local port.
 
-Mechanical scaffold is deliberately NOT committed (do it in Claude Code, S1.5 step 1):
-  npm create vite@latest . -- --template react-ts
-  npm i @tanstack/react-query @tanstack/react-router @tanstack/react-virtual zustand
-  npm i -D tailwindcss playwright vitest @vitest/ui
-Then: wire tokens.css into the Tailwind config as CSS-var-backed colors; build
-output goes to ../packages/tracelens-server/src/tracelens_server/static/ (uvicorn
-serves it at / when present — see app.py mount); add `make ui` + CI job.
-Reading list: SPEC_6 §21 + SPEC_4 §14. Exit criteria in docs/MILESTONE.md.
+Core files:
+- `src/theme/tokens.css` — normative design tokens (SPEC_6 §21.1)
+- `src/lib/api-types.ts` — `/api/v2` and proto3-JSON contract
+- `src/lib/trace-model.ts` + `src/lib/view.ts` — immutable timeline model and viewport math
+- `src/components/Timeline.contract.md` — canvas timeline implementation contract
+
+Commands:
+
+```bash
+npm install
+npm run dev      # Vite dev server, proxies API/WS to :9090
+npm run build    # writes the FastAPI-served static bundle
+npm test
+```
+
+Repo-level shortcuts:
+
+```bash
+make ui
+make ui-core-test
+```
+
+Reading list: SPEC_6 §21 + SPEC_4 §14. Exit criteria live in `docs/MILESTONE.md`.

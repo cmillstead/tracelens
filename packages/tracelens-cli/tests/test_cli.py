@@ -1,5 +1,5 @@
 """`tracelens doctor` / `tracelens ui` CLI smoke tests. Spec: docs/MILESTONE.md
-S1.4 "`tracelens ui` CLI entry boots the server"."""
+S1.5 "`tracelens ui` opens browser to working UI"."""
 
 from __future__ import annotations
 
@@ -43,3 +43,25 @@ def test_ui_command_is_registered():
     assert result.exit_code == 0
     assert "ui" in result.stdout
     assert "doctor" in result.stdout
+
+
+def test_ui_default_schedules_browser_open(monkeypatch, tmp_path):
+    opened: list[str] = []
+    monkeypatch.setattr("tracelens_cli._schedule_browser_open", opened.append)
+    monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: None)
+
+    result = runner.invoke(app, ["ui", "--db", str(tmp_path / "tracelens.db")])
+
+    assert result.exit_code == 0
+    assert opened == ["http://127.0.0.1:9090"]
+
+
+def test_ui_no_open_suppresses_browser_open(monkeypatch, tmp_path):
+    opened: list[str] = []
+    monkeypatch.setattr("tracelens_cli._schedule_browser_open", opened.append)
+    monkeypatch.setattr("uvicorn.run", lambda *args, **kwargs: None)
+
+    result = runner.invoke(app, ["ui", "--no-open", "--db", str(tmp_path / "tracelens.db")])
+
+    assert result.exit_code == 0
+    assert opened == []

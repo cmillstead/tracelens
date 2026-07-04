@@ -1,4 +1,4 @@
-.PHONY: check lint test codegen codegen-check verify-gate
+.PHONY: check lint test codegen codegen-check verify-gate ui ui-build ui-core-test ui-dev
 check: lint codegen-check test
 lint:
 	uv run ruff check packages scripts
@@ -18,5 +18,13 @@ golden:
 golden-check:
 	uv run python scripts/golden.py --check
 
+ui: ui-build
+
+ui-build:
+	npm --prefix ui run build
+
 ui-core-test:
-	node --experimental-strip-types --test ui/src/lib/__tests__/*.test.ts
+	npm --prefix ui test
+
+ui-dev:
+	npm --prefix ui run dev

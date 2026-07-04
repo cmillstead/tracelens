@@ -31,7 +31,7 @@ Groundwork already committed for S1.5+ (do not reinvent; extend):
   VerifyReport, ESB constants), rca/finding.py registry, diff/report.py (S2/S3)
 
 S1.5 items (reading list: SPEC_6 §21 + SPEC_4 §14; see docs/spec/MASTER_SPEC.md):
-- [ ] Vite + React 18 + TS scaffold under ui/, built bundle served by FastAPI at /
+- [x] Vite + React 18 + TS scaffold under ui/, built bundle served by FastAPI at /
 - [ ] Design tokens + dark/light themes per SPEC_6 §21.1
 - [ ] Trace list (virtualized, filters, aggregate strip placeholder, ScoreRing)
 - [ ] Trace detail: canvas waterfall timeline, SpanTree, Inspector tabs (Overview/Input/

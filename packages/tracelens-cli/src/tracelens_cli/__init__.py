@@ -1,5 +1,5 @@
-"""TraceLens CLI. Spec: SPEC_6 §22 (CLI); docs/MILESTONE.md S1.4 item
-"`tracelens ui` CLI entry boots the server (no UI bundle yet — API only)".
+"""TraceLens CLI. Spec: SPEC_6 §22 (CLI); docs/MILESTONE.md S1.5 item
+"`tracelens ui` opens browser to working UI".
 
 Entry point: `tracelens = "tracelens_cli:app"` (packages/tracelens-cli/pyproject.toml
 `[project.scripts]`).
@@ -24,32 +24,31 @@ DEFAULT_BLOB_ROOT = str(Path.home() / ".tracelens" / "blobs")
 DEFAULT_ENDPOINT = "http://127.0.0.1:9090"
 
 
+def _schedule_browser_open(url: str) -> None:
+    import threading
+    import webbrowser
+
+    threading.Timer(0.35, lambda: webbrowser.open(url)).start()
+
+
 @app.command()
 def ui(
     port: int = typer.Option(9090, "--port", help="Port to bind the local server to."),
     host: str = typer.Option("127.0.0.1", "--host", help="Host/interface to bind to."),
     db: str = typer.Option(DEFAULT_DB_PATH, "--db", help="SQLite database path."),
     blobs: str = typer.Option(DEFAULT_BLOB_ROOT, "--blobs", help="CAS blob storage root."),
-    no_open: bool = typer.Option(
-        False, "--no-open", help="Do not attempt to open a browser (no UI bundle ships yet)."
-    ),
+    no_open: bool = typer.Option(False, "--no-open", help="Do not attempt to open the browser."),
 ) -> None:
-    """Boot the local TraceLens server (API only — no UI bundle yet; ships in S1.5)."""
+    """Boot the local TraceLens UI + API server."""
     import uvicorn
     from tracelens_server.app import create_app
 
-    _ = no_open  # accepted for forward-compat; there is no UI bundle to open yet (S1.5)
-
     root_url = f"http://{host}:{port}"
-    console.print(
-        f"[bold cyan]TraceLens[/bold cyan] API server starting at [bold]{root_url}[/bold]"
-    )
+    console.print(f"[bold cyan]TraceLens[/bold cyan] starting at [bold]{root_url}[/bold]")
+    console.print(f"  UI:       [green]{root_url}/[/green]")
     console.print(f"  API root: [green]{root_url}/api/v2/meta[/green]")
-    console.print(
-        "  [yellow]Note:[/yellow] no UI bundle exists yet — this milestone (S1.4) ships the "
-        "API server only. The Timeline UI ships in S1.5; until then, use the REST/WS API "
-        "directly or `tracelens doctor` to sanity-check your setup."
-    )
+    if not no_open:
+        _schedule_browser_open(root_url)
 
     app_instance = create_app(db_path=db, blob_root=blobs)
     uvicorn.run(app_instance, host=host, port=port, log_level="info")
