@@ -5,7 +5,7 @@ Each test isolates ONE deduction-triggering fact via a tiny synthetic event set.
 from __future__ import annotations
 
 from tracelens_core.generated.tlp.v2 import tlp_pb2
-from tracelens_server.finalize import extract_facts
+from tracelens_server.finalize import extract_facts, summary_to_public_dict
 
 from .helpers import make_event
 
@@ -83,6 +83,67 @@ def test_capture_incomplete_values_counts_across_call_and_result():
     assert facts.capture_incomplete_values == 2
 
 
+def test_capture_incomplete_values_counts_all_nested_value_fields():
+    events = []
+
+    state_event = make_event(lamport=1, body_type="log")
+    state_event.ClearField("log")
+    state_event.state_change.CopyFrom(
+        tlp_pb2.StateChange(
+            call=tlp_pb2.BoundaryCall(boundary_id="state:graph"),
+            old=tlp_pb2.Value(capture_incomplete=True),
+            new=tlp_pb2.Value(capture_incomplete=True),
+        )
+    )
+    events.append(state_event)
+
+    external_input = make_event(lamport=2, body_type="input")
+    external_input.input.payload.capture_incomplete = True
+    events.append(external_input)
+
+    log_event = make_event(lamport=3, body_type="log")
+    log_event.log.data.capture_incomplete = True
+    events.append(log_event)
+
+    chunk_event = make_event(lamport=4, body_type="model_stream_chunk")
+    chunk_event.model_stream_chunk.delta.capture_incomplete = True
+    events.append(chunk_event)
+
+    model_request = make_event(lamport=5, body_type="model_request")
+    model_request.model_request.response_format.capture_incomplete = True
+    model_request.model_request.tools_offered.add(
+        name="search", schema=tlp_pb2.Value(capture_incomplete=True)
+    )
+    events.append(model_request)
+
+    model_response = make_event(lamport=6, body_type="model_response")
+    model_response.model_response.tool_calls.add(
+        tool_call_id="tc-1",
+        name="search",
+        arguments=tlp_pb2.Value(capture_incomplete=True),
+    )
+    events.append(model_response)
+
+    retrieval = make_event(lamport=7, body_type="log")
+    retrieval.ClearField("log")
+    retrieval.retrieval_end.CopyFrom(
+        tlp_pb2.RetrievalEnd(
+            result=tlp_pb2.BoundaryResult(status=tlp_pb2.SUCCESS),
+            candidates=[
+                tlp_pb2.Candidate(
+                    doc_id="doc-1",
+                    content=tlp_pb2.Value(capture_incomplete=True),
+                    metadata=tlp_pb2.Value(capture_incomplete=True),
+                )
+            ],
+        )
+    )
+    events.append(retrieval)
+
+    facts = extract_facts(events)
+    assert facts.capture_incomplete_values == 10
+
+
 def test_unspecified_boundaries_counts_distinct_boundary_ids():
     e1 = make_event(
         lamport=1,
@@ -118,6 +179,27 @@ def test_unspecified_boundaries_zero_when_fully_specified():
     assert facts.unspecified_boundaries == 0
 
 
+def test_register_boundary_declaration_satisfies_unspecified_envelope():
+    register = make_event(lamport=1, body_type="log")
+    register.ClearField("log")
+    register.register_boundary.CopyFrom(
+        tlp_pb2.RegisterBoundary(
+            boundary_id="memory:default",
+            determinism=tlp_pb2.NONDETERMINISTIC,
+            effect=tlp_pb2.READ,
+        )
+    )
+    memory = make_event(
+        lamport=2,
+        body_type="memory_op",
+        determinism=tlp_pb2.DETERMINISM_UNSPECIFIED,
+        effect=tlp_pb2.READ,
+    )
+
+    facts = extract_facts([register, memory])
+    assert facts.unspecified_boundaries == 0
+
+
 def test_uninstrumented_network_detected():
     events = [make_event(lamport=1, body_type="uninstrumented_io")]
     assert extract_facts(events).uninstrumented_network_detected is True
@@ -126,6 +208,25 @@ def test_uninstrumented_network_detected():
 def test_uninstrumented_network_not_detected_when_absent():
     events = [make_event(lamport=1, body_type="log")]
     assert extract_facts(events).uninstrumented_network_detected is False
+
+
+def test_summary_to_public_dict_normalizes_list_fields():
+    row = {
+        "model_set": "gpt-4.1,gpt-4o",
+        "tags": '["prod", "incident"]',
+        "deductions": '[{"code": "CAPTURE_INCOMPLETE", "points": -15, "detail": "x"}]',
+    }
+    public = summary_to_public_dict(row)
+    assert public["model_set"] == ["gpt-4.1", "gpt-4o"]
+    assert public["tags"] == ["prod", "incident"]
+    assert public["deductions"][0]["code"] == "CAPTURE_INCOMPLETE"
+
+
+def test_summary_to_public_dict_defaults_missing_lists_to_empty():
+    public = summary_to_public_dict({"model_set": None, "tags": None, "deductions": None})
+    assert public["model_set"] == []
+    assert public["tags"] == []
+    assert public["deductions"] == []
 
 
 def test_provenance_unknown_only_true():

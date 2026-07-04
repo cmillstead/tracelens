@@ -15,6 +15,8 @@ from typing import Protocol
 
 from tracelens_core import canonical
 
+DEFAULT_CHUNK_BYTES = 4 * 1024 * 1024
+
 
 class BlobStore(Protocol):
     async def put(self, digest: bytes, stream: AsyncIterator[bytes]) -> None:
@@ -53,45 +55,38 @@ class FileBlobStore:
                 pass
             return
 
-        chunks: list[bytes] = []
-        async for chunk in stream:
-            chunks.append(chunk)
-        content = b"".join(chunks)
-
-        def _hash() -> bytes:
-            return hashlib.sha256(content).digest()
-
-        actual = await asyncio.to_thread(_hash)
-        if actual != digest:
-            raise IntegrityError(f"stream hashed to {actual.hex()}, expected {digest.hex()}")
-
-        def _write() -> None:
-            dest = self._path_for(digest)
-            dest_dir = os.path.dirname(dest)
-            os.makedirs(dest_dir, exist_ok=True)
-            fd, tmp_path = tempfile.mkstemp(dir=dest_dir, prefix=".tmp-")
-            try:
-                with os.fdopen(fd, "wb") as f:
-                    f.write(content)
-                os.rename(tmp_path, dest)
-            except BaseException:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-                raise
-
-        await asyncio.to_thread(_write)
+        dest = self._path_for(digest)
+        dest_dir = os.path.dirname(dest)
+        os.makedirs(dest_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=dest_dir, prefix=".tmp-")
+        h = hashlib.sha256()
+        try:
+            with os.fdopen(fd, "wb") as f:
+                async for chunk in stream:
+                    h.update(chunk)
+                    f.write(chunk)
+            actual = h.digest()
+            if actual != digest:
+                raise IntegrityError(f"stream hashed to {actual.hex()}, expected {digest.hex()}")
+            await asyncio.to_thread(os.rename, tmp_path, dest)
+        except BaseException:
+            if await asyncio.to_thread(os.path.exists, tmp_path):
+                await asyncio.to_thread(os.unlink, tmp_path)
+            raise
 
     async def get(self, digest: bytes) -> AsyncIterator[bytes]:
         path = self._path_for(digest)
 
-        def _read() -> bytes:
-            with open(path, "rb") as f:
-                return f.read()
-
-        content = await asyncio.to_thread(_read)
-
         async def _iter() -> AsyncIterator[bytes]:
-            yield content
+            f = await asyncio.to_thread(open, path, "rb")
+            try:
+                while True:
+                    chunk = await asyncio.to_thread(f.read, DEFAULT_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                await asyncio.to_thread(f.close)
 
         return _iter()
 

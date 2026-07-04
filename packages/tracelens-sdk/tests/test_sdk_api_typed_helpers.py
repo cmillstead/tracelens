@@ -9,6 +9,7 @@ import threading
 import tracelens
 from tracelens.client import Client
 from tracelens.config import Config
+from tracelens_core import canonical
 from tracelens_core.generated.tlp.v2 import tlp_pb2
 
 
@@ -46,8 +47,9 @@ def teardown_function() -> None:
 def _one_event(transport: RecordingTransport) -> tlp_pb2.Event:
     tracelens.flush(timeout_s=2.0)
     events = transport.events()
-    assert len(events) == 1
-    return events[0]
+    body_events = [e for e in events if e.WhichOneof("body") != "register_boundary"]
+    assert len(body_events) == 1
+    return body_events[0]
 
 
 def test_router_decision_rule_strategy_is_deterministic_pure():
@@ -116,7 +118,7 @@ def test_memory_read_default_read_effect():
     tracelens.memory_read("redis.user-prefs", "user:42", {"theme": "dark"}, hit=True)
     evt = _one_event(transport)
     assert evt.effect == tlp_pb2.READ
-    assert evt.determinism == tlp_pb2.DETERMINISM_UNSPECIFIED
+    assert evt.determinism == tlp_pb2.NONDETERMINISTIC
     body = evt.memory_op
     assert body.call.boundary_id == "memory:redis.user-prefs"
     assert body.op == tlp_pb2.MemoryOp.READ
@@ -239,3 +241,35 @@ def test_capture_content_true_yields_inline_content_for_small_values():
     value = evt.cache_op.call.input
     assert value.WhichOneof("repr") == "inline"
     assert value.inline  # non-empty canonical JSON bytes
+
+
+def test_standard_redaction_records_metadata_and_hashes_pre_redaction_content():
+    transport = _init_with_recording(redact="standard")
+    payload = {"email": "contact jane.doe@example.com"}
+    tracelens.cache_hit("ns", payload)
+    evt = _one_event(transport)
+    value = evt.cache_op.call.input
+    assert value.digest == canonical.digest_json(payload)
+    assert b"jane.doe@example.com" not in value.inline
+    assert b"<redacted:email>" in value.inline
+    assert [(r.json_path, r.detector) for r in value.redactions] == [("$.email", "email")]
+
+
+def test_strict_redaction_strips_string_content():
+    transport = _init_with_recording(redact="strict")
+    tracelens.cache_hit("ns", {"secret": "hide-me"})
+    evt = _one_event(transport)
+    value = evt.cache_op.call.input
+    assert b"hide-me" not in value.inline
+    assert b"__digest__" in value.inline
+    assert value.redactions[0].detector == "strict"
+
+
+def test_invalid_redaction_profile_fails_closed_to_digest_only():
+    transport = _init_with_recording(redact="mystery")
+    tracelens.cache_hit("ns", {"secret": "hide-me"})
+    evt = _one_event(transport)
+    value = evt.cache_op.call.input
+    assert value.digest
+    assert value.WhichOneof("repr") is None
+    assert value.redactions[0].detector == "invalid-redaction-profile"

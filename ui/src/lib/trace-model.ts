@@ -9,6 +9,8 @@
  * Dependency-free and DOM-free: testable under `node --test`.
  */
 
+import type { TlpEvent } from "./api-types.ts";
+
 /** Wire-shaped input event. Field names are the server's preserved-field-name
  * (snake_case) dialect per [DECISION R2] -- these mirror TlpEvent
  * (api-types.ts), not this module's own internal camelCase `Span`/`Marker`
@@ -48,6 +50,39 @@ const CLASS_OF_BODY: Record<string, SpanClass> = {
   checkpoint: "state", register_boundary: "state",
   uninstrumented_io: "error", raw_body: "step",
 };
+const BODY_CASES = new Set(Object.keys(CLASS_OF_BODY));
+const ENVELOPE_KEYS = new Set([
+  "event_id", "trace_id", "span_id", "parent_span_id", "actor_id", "project_id",
+  "session_id", "wall_time", "lamport", "seq", "phase", "determinism", "effect",
+  "capture_mode", "attributes", "sdk", "replay",
+]);
+
+export function bodyCaseOf(event: TlpEvent): string {
+  for (const key of Object.keys(event)) {
+    if (!ENVELOPE_KEYS.has(key) && BODY_CASES.has(key)) return key;
+  }
+  return "raw_body";
+}
+
+function statusOf(body: unknown): string | undefined {
+  if (!body || typeof body !== "object") return undefined;
+  const maybeResult = (body as { result?: { status?: unknown } }).result;
+  return typeof maybeResult?.status === "string" ? maybeResult.status : undefined;
+}
+
+export function normalizeTlpEvent(event: TlpEvent): EventLike {
+  const body = bodyCaseOf(event);
+  return {
+    event_id: event.event_id,
+    span_id: event.span_id,
+    parent_span_id: event.parent_span_id,
+    actor_id: event.actor_id,
+    phase: event.phase,
+    wall_time: event.wall_time,
+    body,
+    status: statusOf(event[body]),
+  };
+}
 
 export interface Marker {
   eventId: string;

@@ -5,18 +5,18 @@
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306):
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
 with replayability scoring, query API (/api/v2 traces|events|score|meta), WS live tail,
-`tracelens ui` CLI, spool import. E2E: record_demo → server → queryable trace, score 96/sound.
+`tracelens ui` CLI, spool import. E2E: record_demo → server → queryable trace, score 100/sound
+after S1 hardening boundary declarations.
 
 Known polish items (do NOT lose):
-- [ ] SDK should emit RegisterBoundary for its own built-ins (workflow:*, memory:* via
-      wrap_memory, step declarations) — currently costs every trace −2/boundary as
-      UNSPECIFIED (demo scores 96 instead of 100)
+- [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
+      declare classes (workflow, step, memory/cache/state/validation/input, clock/rng/uuid)
 - [ ] Dedicated error codes for event-oversize vs batch-oversize vs blob-oversize and
       blob write-integrity (TLP-4003/4005 currently reused; add to SPEC_8 appendix same PR)
 - [ ] uncaptured_nondeterminism + unsynced_concurrent_writes facts wired but never set
       (need detection signals; SPEC_2 §7.5/A-R1.6)
-- [ ] PRIVACY: SDK `redact` config param exists but is NOT wired into the emit path —
-      connect tracelens_core.redaction.apply_profile before value capture (S1.7)
+- [x] PRIVACY: SDK `redact` config param is wired into value capture for
+      none|standard|strict; freeze/export redaction remains S2 scope
 - [ ] PRIVACY: document `standard` redaction as STRUCTURED-PII ONLY (regex detectors miss
       names/addresses/free-text); default freeze profile for env=prod should be `strict`
       until NER detection exists; note COFR captures data the workflow READ, beyond prompts

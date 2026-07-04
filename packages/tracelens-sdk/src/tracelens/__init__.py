@@ -50,6 +50,8 @@ _STATE_LOCK = threading.Lock()
 _client: Client | None = None
 _config: Config | None = None
 _warned_uninitialized = False
+_registered_boundary_lock = threading.Lock()
+_registered_boundaries_by_trace: set[tuple[str, str]] = set()
 
 
 def _warn_uninitialized_once(what: str) -> None:
@@ -80,6 +82,11 @@ def init(**config: object) -> None:
     global _client, _config
 
     resolved = resolve_config(**config)
+
+    # Reconfiguration must be exact: a second init() may turn patches on or
+    # off, so restore any old monkeypatches before installing for the new
+    # Config.
+    record.remove_patches()
 
     with _STATE_LOCK:
         old_client = _client
@@ -236,9 +243,99 @@ def _warn_once_generic(message: str) -> None:
     logger.warning("tracelens: %s", message, exc_info=True)
 
 
+def _warn_once_plain(message: str) -> None:
+    with _warn_once_lock:
+        if message in _warned_messages:
+            return
+        _warned_messages.add(message)
+    logger.warning("tracelens: %s", message)
+
+
 # ---------------------------------------------------------------------------
 # Value construction helper (sync wrapper over the async CAS-aware builder)
 # ---------------------------------------------------------------------------
+
+_VALID_REDACTION_PROFILES = {"none", "standard", "strict"}
+
+
+def _redaction_profile() -> str:
+    cfg = _config
+    raw = None if cfg is None else cfg.redact
+    if raw is None:
+        return "none"
+    if isinstance(raw, str) and raw in _VALID_REDACTION_PROFILES:
+        return raw
+    _warn_once_plain(
+        "invalid Config.redact value; value capture degraded to digest-only "
+        "(expected None, 'none', 'standard', or 'strict')"
+    )
+    return "__invalid__"
+
+
+def _bounded_repr(payload: object, *, limit: int = 512) -> str:
+    try:
+        text = repr(payload)
+    except Exception:  # noqa: BLE001 - repr() itself can be hostile
+        return "<repr failed>"
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3] + "..."
+
+
+def _unserializable_payload(payload: object, *, include_repr: bool) -> dict[str, object]:
+    typ = type(payload)
+    out: dict[str, object] = {
+        "__tracelens_capture_incomplete__": True,
+        "type": f"{typ.__module__}.{typ.__qualname__}",
+    }
+    if include_repr:
+        out["repr"] = _bounded_repr(payload)
+    return out
+
+
+def _value_from_json_metadata(
+    metadata: object,
+    *,
+    inline: bool,
+    capture_incomplete: bool,
+    detector: str | None = None,
+) -> tlp_pb2.Value:
+    content = canonical.canonicalize(metadata)
+    value = tlp_pb2.Value(
+        media_type="application/json",
+        digest=canonical.digest(content),
+        size_bytes=len(content),
+        capture_incomplete=capture_incomplete,
+    )
+    if inline:
+        value.inline = content
+    if detector:
+        value.redactions.append(tlp_pb2.Redaction(json_path="$", detector=detector))
+    return value
+
+
+def _digest_only_or_incomplete(
+    payload: object,
+    *,
+    detector: str,
+    capture_incomplete_on_failure: bool,
+) -> tlp_pb2.Value:
+    try:
+        content = canonical.canonicalize(payload)
+    except Exception:  # noqa: BLE001 - unsupported values must never escape
+        return _value_from_json_metadata(
+            _unserializable_payload(payload, include_repr=False),
+            inline=False,
+            capture_incomplete=capture_incomplete_on_failure,
+            detector=detector,
+        )
+    value = tlp_pb2.Value(
+        media_type="application/json",
+        digest=canonical.digest(content),
+        size_bytes=len(content),
+    )
+    value.redactions.append(tlp_pb2.Redaction(json_path="$", detector=detector))
+    return value
 
 
 def _build_value_sync(payload: object, *, capture_content: bool) -> tlp_pb2.Value:
@@ -269,16 +366,48 @@ def _build_value_sync(payload: object, *, capture_content: bool) -> tlp_pb2.Valu
     from tracelens_core.values import build_value_sync
 
     if not capture_content:
-        digest = canonical.digest_json(payload)
-        value = tlp_pb2.Value(
-            media_type="application/json",
-            digest=digest,
-            size_bytes=len(canonical.canonicalize(payload)),
+        return _digest_only_or_incomplete(
+            payload,
+            detector="capture_content=false",
+            capture_incomplete_on_failure=True,
         )
-        value.redactions.append(tlp_pb2.Redaction(json_path="$", detector="capture_content=false"))
-        return value
 
-    value = build_value_sync(payload, "application/json")
+    profile = _redaction_profile()
+    if profile == "__invalid__":
+        return _digest_only_or_incomplete(
+            payload,
+            detector="invalid-redaction-profile",
+            capture_incomplete_on_failure=True,
+        )
+
+    try:
+        if profile == "none":
+            value = build_value_sync(payload, "application/json")
+        else:
+            from tracelens_core.redaction import apply_profile
+
+            original = canonical.canonicalize(payload)
+            redacted_payload, redactions = apply_profile(payload, profile)
+            value = build_value_sync(redacted_payload, "application/json")
+            # SPEC_2 A-R1.8: digest/size are over pre-redaction canonical
+            # bytes, while inline/blob content may be redacted.
+            value.digest = canonical.digest(original)
+            value.size_bytes = len(original)
+            for item in redactions:
+                value.redactions.append(
+                    tlp_pb2.Redaction(
+                        json_path=str(item.get("json_path", "$")),
+                        detector=str(item.get("detector", profile)),
+                    )
+                )
+    except Exception:  # noqa: BLE001 - SDK capture must never crash host code
+        _warn_once_generic("value capture failed; emitting capture_incomplete placeholder")
+        value = _value_from_json_metadata(
+            _unserializable_payload(payload, include_repr=(profile == "none")),
+            inline=(profile == "none"),
+            capture_incomplete=True,
+            detector=None if profile == "none" else f"redact:{profile}",
+        )
 
     # S1.3 part c provenance (SPEC_2 §7.4): a TrackedStr (returned by
     # `tracelens.prompt(...)`) carries pre-computed DataRefs pointing at the
@@ -293,6 +422,53 @@ def _build_value_sync(payload: object, *, capture_content: bool) -> tlp_pb2.Valu
         value.derived_from.extend(payload.derived_from)
 
     return value
+
+
+_DETERMINISM_ENUMS = {
+    "deterministic": tlp_pb2.DETERMINISTIC,
+    "seeded": tlp_pb2.SEEDED,
+    "nondeterministic": tlp_pb2.NONDETERMINISTIC,
+    "unspecified": tlp_pb2.DETERMINISM_UNSPECIFIED,
+}
+_EFFECT_ENUMS = {
+    "pure": tlp_pb2.PURE,
+    "read": tlp_pb2.READ,
+    "write": tlp_pb2.WRITE,
+    "external": tlp_pb2.EXTERNAL,
+    "unspecified": tlp_pb2.EFFECT_UNSPECIFIED,
+}
+
+
+def _emit_register_boundary_once(
+    boundary_id: str,
+    *,
+    determinism: str,
+    effect: str,
+    source: str = "dynamic",
+    registry_complete: bool = False,
+) -> None:
+    """Emit a per-trace RegisterBoundary declaration for SDK-built boundaries."""
+    trace_id = context.get_context().trace_id
+    if not trace_id:
+        return
+    key = (trace_id, boundary_id)
+    with _registered_boundary_lock:
+        if key in _registered_boundaries_by_trace:
+            return
+        _registered_boundaries_by_trace.add(key)
+    _emit_body(
+        "register_boundary",
+        tlp_pb2.RegisterBoundary(
+            boundary_id=boundary_id,
+            determinism=_DETERMINISM_ENUMS[determinism],
+            effect=_EFFECT_ENUMS[effect],
+            source=source,
+            registry_complete=registry_complete,
+        ),
+        phase="point",
+        determinism=determinism,
+        effect=effect,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +552,12 @@ def workflow(
         except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
             _warn_once_generic("WORKFLOW_START checkpoint assembly failed")
 
+    _emit_register_boundary_once(
+        boundary_id,
+        determinism="nondeterministic",
+        effect="external",
+        source="dynamic",
+    )
     input_value = _build_value_sync(input, capture_content=capture_content)
     _emit_body(
         "workflow_start",
@@ -393,6 +575,8 @@ def workflow(
             start_checkpoint_id=checkpoint_id,
         ),
         phase="start",
+        determinism="nondeterministic",
+        effect="external",
         session_id=session_id,
     )
 
@@ -435,6 +619,8 @@ def workflow(
             "workflow_end",
             tlp_pb2.WorkflowEnd(result=result),
             phase="end",
+            determinism="nondeterministic",
+            effect="external",
             attributes=dict(handle._metrics) if handle._metrics else None,
             session_id=session_id,
         )
@@ -611,6 +797,12 @@ def step(
     resolved_determinism = determinism if determinism is not None else "nondeterministic"
     resolved_effect = effect if effect is not None else "external"
 
+    _emit_register_boundary_once(
+        boundary_id,
+        determinism=resolved_determinism,
+        effect=resolved_effect,
+        source="dynamic",
+    )
     input_value = _build_value_sync(input, capture_content=capture_content)
     _emit_body(
         "step_start",
@@ -740,6 +932,13 @@ def router_decision(
         tlp_pb2.Alternative(option=str(a.get("option", "")), score=float(a.get("score", 0.0)))
         for a in (alternatives or [])
     ]
+    if determinism != "unspecified" and effect != "unspecified":
+        _emit_register_boundary_once(
+            boundary_id,
+            determinism=determinism,
+            effect=effect,
+            source="dynamic",
+        )
     _emit_body(
         "router",
         tlp_pb2.RouterDecision(
@@ -789,6 +988,12 @@ def validation(
         )
         for f in (failures or [])
     ]
+    _emit_register_boundary_once(
+        boundary_id,
+        determinism="deterministic",
+        effect="pure",
+        source="dynamic",
+    )
     _emit_body(
         "validation",
         tlp_pb2.Validation(
@@ -837,6 +1042,13 @@ def _memory_op(
         "delete": tlp_pb2.MemoryOp.DELETE,
         "scan": tlp_pb2.MemoryOp.SCAN,
     }[op]
+    determinism = "nondeterministic"
+    _emit_register_boundary_once(
+        boundary_id,
+        determinism=determinism,
+        effect=effect,
+        source="dynamic",
+    )
     output_value = _build_value_sync(value, capture_content=_capture_content())
     _emit_body(
         "memory_op",
@@ -851,7 +1063,7 @@ def _memory_op(
             result=tlp_pb2.BoundaryResult(output=output_value, status=tlp_pb2.SUCCESS),
             hit=hit,
         ),
-        determinism="unspecified",
+        determinism=determinism,
         effect=effect,
     )
 
@@ -867,6 +1079,12 @@ def cache_miss(name: str, key: str) -> None:
 
 def _cache_op(name: str, key: str, *, hit: bool, saved_cost_usd: float, saved_ms: float) -> None:
     boundary_id = f"cache:{name}"
+    _emit_register_boundary_once(
+        boundary_id,
+        determinism="deterministic",
+        effect="read",
+        source="dynamic",
+    )
     _emit_body(
         "cache_op",
         tlp_pb2.CacheOp(
@@ -889,6 +1107,12 @@ def state_changed(scope: str, path: str, old: object, new: object) -> None:
     """SPEC_2 §7.2 `state` row: default DETERMINISTIC / WRITE."""
     boundary_id = f"state:{scope}"
     capture_content = _capture_content()
+    _emit_register_boundary_once(
+        boundary_id,
+        determinism="deterministic",
+        effect="write",
+        source="dynamic",
+    )
     _emit_body(
         "state_change",
         tlp_pb2.StateChange(
@@ -912,6 +1136,12 @@ def external_input(
 ) -> None:
     """SPEC_2 §7.2 `input` row: default NONDETERMINISTIC / EXTERNAL."""
     boundary_id = f"input:{kind}"
+    _emit_register_boundary_once(
+        boundary_id,
+        determinism="nondeterministic",
+        effect="external",
+        source="dynamic",
+    )
     _emit_body(
         "input",
         tlp_pb2.ExternalInput(
@@ -1124,7 +1354,9 @@ _ENTRYPOINT_REGISTRY: dict[str, Callable[..., Any]] = {}
 
 _ADAPTER_REGISTRY: dict[str, str] = {
     "noop": "tracelens.integrations.noop",
+    "openai": "tracelens_adapters.openai",
 }
+_OPTIONAL_ADAPTERS = {"openai"}
 _installed_adapters: set[str] = set()
 _adapter_lock = threading.Lock()
 
@@ -1141,8 +1373,19 @@ def instrument(*names: str) -> None:
         with _adapter_lock:
             if name in _installed_adapters:
                 continue
-            module = importlib.import_module(_ADAPTER_REGISTRY[name])
+            try:
+                module = importlib.import_module(_ADAPTER_REGISTRY[name])
+            except ImportError:
+                if name in _OPTIONAL_ADAPTERS:
+                    _warn_once_plain(
+                        f"optional adapter {name!r} is not importable; instrumentation is a no-op"
+                    )
+                    continue
+                raise
             module.install()
+            is_installed = getattr(module, "is_installed", None)
+            if callable(is_installed) and not is_installed():
+                continue
             _installed_adapters.add(name)
 
 
@@ -1155,7 +1398,16 @@ def uninstrument(*names: str) -> None:
         with _adapter_lock:
             if name not in _installed_adapters:
                 continue
-            module = importlib.import_module(_ADAPTER_REGISTRY[name])
+            try:
+                module = importlib.import_module(_ADAPTER_REGISTRY[name])
+            except ImportError:
+                if name in _OPTIONAL_ADAPTERS:
+                    _warn_once_plain(
+                        f"optional adapter {name!r} is not importable; uninstrument is a no-op"
+                    )
+                    _installed_adapters.discard(name)
+                    continue
+                raise
             module.uninstall()
             _installed_adapters.discard(name)
 

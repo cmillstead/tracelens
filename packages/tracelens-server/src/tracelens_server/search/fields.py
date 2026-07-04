@@ -27,41 +27,45 @@ TRACE_FIELDS: dict[str, str] = {
     # json membership — see compiler notes in SPEC_5 §20; implement in S1.7.
 }
 
-# has(<event_type>, <inner_field> ...) -> (events.body_type, {inner_field: hot column or json path})
+# has(<event_type>, <inner_field> ...) -> (events.body_type, {inner_field: hot column})
+#
+# S1 hardening rule: advertise only fields backed by current SQLite hot
+# columns. The events.body column stores serialized Event protos, not JSON, so
+# json_extract-style body paths are intentionally deferred until S1.7 adds a
+# real projection/compiler layer.
 EVENT_TYPE_FIELDS: dict[str, tuple[str, dict[str, str]]] = {
     "model_call": (
         "model_response",
         {
             "model": "col:model",
-            "provider": "col:provider",
             "status": "col:status",
-            "finish_reason": "json:$.modelResponse.finishReason",
-            "cost_usd": "col:cost_usd",
+            "cost_usd": "col:metrics_cost_usd",
         },
     ),
-    "tool": ("tool_end", {"status": "col:status", "tool_name": "json:$.toolStart.toolName"}),
-    "retrieval": (
-        "retrieval_end",
-        {
-            "post_filter_count": "json:$.retrievalEnd.postFilterCount",
-            "threshold": "json:$.retrievalEnd.threshold",
-            "status": "col:status",
-        },
-    ),
-    "router": ("router", {"chosen": "json:$.router.chosen", "strategy": "json:$.router.strategy"}),
-    "validation": (
-        "validation",
-        {"passed": "json:$.validation.passed", "validator": "json:$.validation.validator"},
-    ),
-    "memory": ("memory_op", {"op": "json:$.memoryOp.op", "hit": "json:$.memoryOp.hit"}),
-    "cache": ("cache_op", {"hit": "json:$.cacheOp.hit"}),
-    "state": ("state_change", {"scope": "json:$.stateChange.scope"}),
-    "error": (
-        "error",
-        {"error_type": "json:$.error.error.type", "handled": "json:$.error.error.handled"},
-    ),
-    "input": ("input", {"source": "json:$.input.source"}),
+    "model_request": ("model_request", {"provider": "col:provider"}),
+    "tool": ("tool_end", {"status": "col:status"}),
+    "retrieval": ("retrieval_end", {"status": "col:status"}),
+    "router": ("router", {}),
+    "validation": ("validation", {}),
+    "memory": ("memory_op", {}),
+    "cache": ("cache_op", {}),
+    "state": ("state_change", {}),
+    "error": ("error", {}),
+    "input": ("input", {}),
     "step": ("step_end", {"status": "col:status"}),
+}
+
+DEFERRED_EVENT_FIELDS: dict[str, tuple[str, ...]] = {
+    "model_call": ("provider", "finish_reason"),
+    "tool": ("tool_name",),
+    "retrieval": ("post_filter_count", "threshold"),
+    "router": ("chosen", "strategy"),
+    "validation": ("passed", "validator"),
+    "memory": ("op", "hit"),
+    "cache": ("hit",),
+    "state": ("scope",),
+    "error": ("error_type", "handled"),
+    "input": ("source",),
 }
 
 

@@ -60,30 +60,13 @@ Per-deduction reasoning (SPEC_2 §7.7 table + CLAUDE.md's "Key numbers"):
     (well under the 4 KiB CAS threshold), so no Value anywhere sets
     capture_incomplete=true.
 
-  * UNSPECIFIED_BOUNDARIES (-2 each, max -20): APPLIED, for exactly 2 DISTINCT
-    boundary_ids. `_emit_body` defaults determinism/effect to "unspecified"
-    whenever a call site doesn't pass them explicitly (CLAUDE.md rule 5's
-    fail-safe typing), and BOTH of these call sites in record_demo omit them:
-      1. `workflow:record-demo` -- `workflow()`'s own `_emit_body("workflow_start",
-         ...)` / `_emit_body("workflow_end", ...)` calls never pass
-         determinism=/effect=, so both events carry DETERMINISM_UNSPECIFIED/
-         EFFECT_UNSPECIFIED. Same boundary_id for both -> counted ONCE.
-      2. `memory:demo-store` -- `tracelens.memory_read()` (called via
-         `MemoryProxy.get()`, which is what `mem.get("pref:theme")` inside the
-         workflow uses) always emits with `determinism="unspecified"`
-         (record.py's `_memory_op`/`__init__.py`'s `_memory_op`: "a memory
-         store's determinism depends on the backend, which the SDK cannot
-         infer generically" -- only `effect="read"` is specified).
-    Every OTHER boundary in this trace has BOTH determinism and effect
-    explicitly specified: clock_read (nondeterministic/read), random_draw
-    (seeded/pure), uuid_gen (nondeterministic/pure), step:model-ish-call
-    (nondeterministic/external, explicit kwargs in app.py), step:risky-lookup
-    (same explicit kwargs), router:strategy-router (strategy="rule" ->
-    deterministic/pure), validation:output-nonempty (deterministic/pure
-    defaults). So the count is exactly 2, not more -> -2*2 = -4.
-    (Verified empirically: running record_demo and grepping its JSONL output
-    for determinism/effect confirms exactly these two boundary_ids have a
-    null/UNSPECIFIED value on either axis.)
+  * UNSPECIFIED_BOUNDARIES (-2 each, max -20): NOT applied after the S1
+    hardening pass. The SDK now emits first-seen RegisterBoundary declarations
+    for its own built-ins and assigns concrete fail-safe classes where the
+    spec lets it do so (workflow -> nondeterministic/external, memory ->
+    nondeterministic/read-or-write). Finalization uses those declarations when
+    an envelope is incomplete, so record_demo no longer pays the old -4 polish
+    tax for `workflow:record-demo` and `memory:demo-store`.
 
   * UNCAPTURED_NONDETERMINISM (-10): NOT applied. This fact is wired to
     always False in this milestone's finalize.py (see its docstring): no
@@ -117,8 +100,8 @@ Per-deduction reasoning (SPEC_2 §7.7 table + CLAUDE.md's "Key numbers"):
     this milestone's finalize.py (documented scope cut: real happens-before/
     concurrency analysis is out of scope for S1.4).
 
-Expected total: 100 - 4 (UNSPECIFIED_BOUNDARIES, 2 boundaries) = 96.
-Band: 96 >= 90 -> "sound" (SPEC_2 §7.7 bands: 90-100 sound / 60-89 partial /
+Expected total: 100.
+Band: 100 >= 90 -> "sound" (SPEC_2 §7.7 bands: 90-100 sound / 60-89 partial /
 1-59 experiment-only).
 """
 
@@ -285,14 +268,11 @@ def test_record_demo_produces_a_queryable_scored_trace(running_server):
     manifest = score_resp.json()["data"]["manifest"]
 
     codes_and_points = {d["code"]: d["points"] for d in manifest["deductions"]}
-    assert codes_and_points == {"UNSPECIFIED_BOUNDARIES": -4}, (
-        f"expected exactly one UNSPECIFIED_BOUNDARIES(-4) deduction "
-        f"(boundaries workflow:record-demo + memory:demo-store), got: {codes_and_points}"
+    assert codes_and_points == {}, (
+        f"expected no deductions after hardening, got: {codes_and_points}"
     )
-    assert manifest["score"] == 96
+    assert manifest["score"] == 100
     assert manifest["band"] == "sound"
 
     checklist = score_resp.json()["data"]["checklist"]
-    assert len(checklist) == 1
-    assert checklist[0]["code"] == "UNSPECIFIED_BOUNDARIES"
-    assert checklist[0]["fix_hint"]  # non-empty human-readable hint
+    assert checklist == []

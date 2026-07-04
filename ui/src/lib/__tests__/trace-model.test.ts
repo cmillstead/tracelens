@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildTraceModel, type EventLike } from "../trace-model.ts";
+import { buildTraceModel, normalizeTlpEvent, type EventLike } from "../trace-model.ts";
+import type { TlpEvent } from "../api-types.ts";
 
 const T0 = "2026-07-02T10:00:00.000Z";
 const at = (msOffset: number) => new Date(Date.parse(T0) + msOffset).toISOString();
@@ -79,6 +80,36 @@ test("actor lanes are assigned in first-seen order", () => {
   const m = buildTraceModel(events);
   assert.equal(m.actorLanes.get("main"), 0);
   assert.equal(m.actorLanes.get("task:planner"), 1);
+});
+
+test("normalizes preserved-name proto JSON event into timeline input", () => {
+  const raw: TlpEvent = {
+    event_id: "evt-1",
+    trace_id: "trc-1",
+    span_id: "span-1",
+    parent_span_id: "root",
+    actor_id: "main",
+    project_id: "proj",
+    wall_time: at(42),
+    lamport: "2",
+    seq: "1",
+    phase: "END",
+    determinism: "NONDETERMINISTIC",
+    effect: "EXTERNAL",
+    capture_mode: "RECORD",
+    tool_end: { result: { status: "ERROR" } },
+  };
+
+  assert.deepEqual(normalizeTlpEvent(raw), {
+    event_id: "evt-1",
+    span_id: "span-1",
+    parent_span_id: "root",
+    actor_id: "main",
+    phase: "END",
+    wall_time: at(42),
+    body: "tool_end",
+    status: "ERROR",
+  });
 });
 
 test("10k spans build fast enough for first-paint budget", () => {

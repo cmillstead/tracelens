@@ -135,6 +135,21 @@ def test_http_transport_json_mode_happy_path():
     assert reconstructed.event_id == "evt-1"
 
 
+def test_http_transport_207_logs_and_counts_partial_rejections(caplog):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            207,
+            json={"accepted": 1, "rejected": [{"index": 1, "error": "TLP-4001"}]},
+        )
+
+    caplog.set_level("WARNING", logger="tracelens")
+    transport = HttpTransport(_Config(), transport=_mock_transport(handler))
+    transport.send([_event(1), _event(2)])
+
+    assert transport.partial_rejections == 1
+    assert "rejected event" in caplog.text
+
+
 def test_http_transport_raises_transient_on_5xx():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(503, text="unavailable")

@@ -79,26 +79,49 @@ def test_full_workflow_round_trip_event_sequence():
     events = transport.events()
     cases = [_body_case(e) for e in events]
 
-    # Exact sequence: checkpoint, workflow_start, step_start, step_end,
-    # step_start, step_end, workflow_end.
+    # Exact sequence includes first-seen RegisterBoundary declarations for
+    # SDK-owned boundaries.
     assert cases == [
         "checkpoint",
+        "register_boundary",
         "workflow_start",
+        "register_boundary",
         "step_start",
         "step_end",
+        "register_boundary",
         "step_start",
         "step_end",
         "workflow_end",
     ]
 
-    checkpoint_evt, wf_start, s1_start, s1_end, s2_start, s2_end, wf_end = events
+    (
+        checkpoint_evt,
+        wf_reg,
+        wf_start,
+        s1_reg,
+        s1_start,
+        s1_end,
+        s2_reg,
+        s2_start,
+        s2_end,
+        wf_end,
+    ) = events
 
     # -- checkpoint --
     assert checkpoint_evt.checkpoint.kind == tlp_pb2.Checkpoint.WORKFLOW_START
     assert checkpoint_evt.checkpoint.checkpoint_id
 
+    # -- register_boundary --
+    assert wf_reg.register_boundary.boundary_id == "workflow:support-triage"
+    assert wf_reg.register_boundary.determinism == tlp_pb2.NONDETERMINISTIC
+    assert wf_reg.register_boundary.effect == tlp_pb2.EXTERNAL
+    assert s1_reg.register_boundary.boundary_id == "step:rerank"
+    assert s2_reg.register_boundary.boundary_id == "step:second"
+
     # -- workflow_start --
     assert wf_start.phase == tlp_pb2.START
+    assert wf_start.determinism == tlp_pb2.NONDETERMINISTIC
+    assert wf_start.effect == tlp_pb2.EXTERNAL
     assert wf_start.workflow_start.call.boundary_id == "workflow:support-triage"
     assert wf_start.workflow_start.call.invocation_index == 0
     assert wf_start.workflow_start.workflow_name == "support-triage"
@@ -127,9 +150,28 @@ def test_full_workflow_round_trip_event_sequence():
 
     # -- workflow_end --
     assert wf_end.phase == tlp_pb2.END
+    assert wf_end.determinism == tlp_pb2.NONDETERMINISTIC
+    assert wf_end.effect == tlp_pb2.EXTERNAL
     assert wf_end.span_id == wf_start.span_id
     assert wf_end.workflow_end.result.status == tlp_pb2.SUCCESS
     assert wf_end.workflow_end.result.HasField("output")
+
+
+def test_non_json_input_degrades_without_crashing():
+    class NotJson:
+        def __repr__(self) -> str:
+            return "NotJson(secret-ish)"
+
+    transport = _init_with_recording()
+    with tracelens.workflow("wf", input=NotJson()) as wf:
+        wf.set_output({"ok": True})
+
+    assert tracelens.flush(timeout_s=2.0) is True
+    wf_start = next(e for e in transport.events() if e.WhichOneof("body") == "workflow_start")
+    value = wf_start.workflow_start.call.input
+    assert value.capture_incomplete is True
+    assert value.WhichOneof("repr") == "inline"
+    assert b"NotJson" in value.inline
 
 
 def test_workflow_end_status_failure_path_and_exception_reraised():

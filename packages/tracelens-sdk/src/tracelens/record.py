@@ -501,6 +501,12 @@ def _emit_clock_read(value: float) -> None:
 
     import tracelens
 
+    tracelens._emit_register_boundary_once(
+        "clock:system",
+        determinism="nondeterministic",
+        effect="read",
+        source="dynamic",
+    )
     ts = timestamp_pb2.Timestamp()
     ts.FromNanoseconds(int(value * 1e9))
     tracelens._emit_body(
@@ -555,6 +561,12 @@ def _emit_random_draw(distribution: str, params: dict[str, object], value: float
     import tracelens
 
     capture_content = tracelens._capture_content()
+    tracelens._emit_register_boundary_once(
+        "rng:default",
+        determinism="seeded",
+        effect="pure",
+        source="dynamic",
+    )
     tracelens._emit_body(
         "random_draw",
         tlp_pb2.RandomDraw(
@@ -588,6 +600,12 @@ def uuid4() -> _uuid_module.UUID:
 def _emit_uuid_gen(value: _uuid_module.UUID) -> None:
     import tracelens
 
+    tracelens._emit_register_boundary_once(
+        "uuid:default",
+        determinism="nondeterministic",
+        effect="pure",
+        source="dynamic",
+    )
     tracelens._emit_body(
         "uuid_gen",
         tlp_pb2.UuidGen(

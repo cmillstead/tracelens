@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 
 import httpx
 from google.protobuf.json_format import MessageToDict
@@ -28,6 +29,7 @@ from tracelens.transports import PermanentTransportError, TransientTransportErro
 from tracelens.transports.file import FileTransport
 
 _RETRYABLE_STATUS = {429}
+logger = logging.getLogger("tracelens")
 
 
 class HttpTransport:
@@ -52,6 +54,7 @@ class HttpTransport:
         self._timeout_s = timeout_s
         self._json_mode = json_mode
         self._client = httpx.Client(timeout=timeout_s, transport=transport)
+        self.partial_rejections = 0
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -84,9 +87,19 @@ class HttpTransport:
             raise TransientTransportError(f"HTTP {status} from {url}: {response.text[:500]}")
         if status // 100 == 4:
             raise PermanentTransportError(f"HTTP {status} from {url}: {response.text[:500]}")
-        # 2xx (incl. the 207 partial-failure shape from SPEC_4 §12) is success
-        # from the transport's point of view; partial-failure accounting is a
-        # server-observability concern, not a retry trigger.
+        if status == 207:
+            try:
+                payload = response.json()
+            except ValueError:
+                payload = {}
+            rejected = payload.get("rejected") if isinstance(payload, dict) else None
+            if isinstance(rejected, list) and rejected:
+                self.partial_rejections += len(rejected)
+                logger.warning(
+                    "tracelens: ingest accepted batch with %s rejected event(s): %s",
+                    len(rejected),
+                    rejected[:3],
+                )
 
     def close(self) -> None:
         self._client.close()

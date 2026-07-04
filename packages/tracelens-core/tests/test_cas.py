@@ -10,7 +10,7 @@ import os
 from collections.abc import AsyncIterator
 
 import pytest
-from tracelens_core.cas import FileBlobStore, IntegrityError
+from tracelens_core.cas import DEFAULT_CHUNK_BYTES, FileBlobStore, IntegrityError
 
 
 async def _chunks(*parts: bytes) -> AsyncIterator[bytes]:
@@ -52,6 +52,18 @@ async def test_put_multi_chunk_stream_round_trip(store):
 
     out = b"".join([chunk async for chunk in await store.get(d)])
     assert out == content
+
+
+async def test_get_streams_large_blob_in_bounded_chunks(store):
+    content = b"x" * (DEFAULT_CHUNK_BYTES + 17)
+    d = _digest(content)
+    await store.put(d, _chunks(content))
+
+    chunks = [chunk async for chunk in await store.get(d)]
+
+    assert b"".join(chunks) == content
+    assert len(chunks) == 2
+    assert len(chunks[0]) == DEFAULT_CHUNK_BYTES
 
 
 async def test_has_false_for_unknown_digest(store):

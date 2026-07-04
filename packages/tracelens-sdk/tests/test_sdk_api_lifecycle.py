@@ -5,7 +5,10 @@ Spec: SPEC_3 §9.1 (init signature), §9.5 (config resolution).
 from __future__ import annotations
 
 import logging
+import random
 import threading
+import time
+import uuid
 
 import tracelens
 from tracelens_core.generated.tlp.v2 import tlp_pb2
@@ -42,6 +45,45 @@ def test_init_is_idempotent_and_shuts_down_old_client():
     assert first_client is not second_client
     assert not first_client._thread.is_alive()  # old client was shut down
     assert tracelens._config.project == "p2"
+
+
+def test_init_reconfigures_context_patches_exactly():
+    original_time = time.time
+    original_random = random.random
+    original_uuid4 = uuid.uuid4
+
+    tracelens.init(
+        project="p1",
+        transport="none",
+        patch_time=False,
+        patch_random=False,
+        patch_uuid=False,
+    )
+    assert time.time is original_time
+    assert random.random is original_random
+    assert uuid.uuid4 is original_uuid4
+
+    tracelens.init(
+        project="p1",
+        transport="none",
+        patch_time=True,
+        patch_random=True,
+        patch_uuid=True,
+    )
+    assert time.time is not original_time
+    assert random.random is not original_random
+    assert uuid.uuid4 is not original_uuid4
+
+    tracelens.init(
+        project="p1",
+        transport="none",
+        patch_time=False,
+        patch_random=False,
+        patch_uuid=False,
+    )
+    assert time.time is original_time
+    assert random.random is original_random
+    assert uuid.uuid4 is original_uuid4
 
 
 def test_disabled_env_var_installs_noop_client(monkeypatch):

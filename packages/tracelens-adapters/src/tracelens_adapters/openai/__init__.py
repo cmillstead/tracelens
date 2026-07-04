@@ -660,11 +660,9 @@ def _safe_emit_error(exc: BaseException) -> None:
 # ---------------------------------------------------------------------------
 # Module-level install()/uninstall() convenience (matches
 # `tracelens.integrations.noop`'s module-function convention so this adapter
-# COULD be wired into `tracelens.instrument("openai")`'s registry later
-# without an API change; not wired in S1.6 since tracelens-sdk does not
-# depend on tracelens-adapters (correct dependency direction, SPEC_1 §3) —
-# callers use `OpenAIAdapter().install()` directly, or a host app can map
-# `tracelens.instrument()`'s registry to this module in its OWN init code.)
+# is wired as the optional `tracelens.instrument("openai")` target. The SDK
+# imports this module lazily and treats ImportError as a warn/no-op so
+# tracelens-sdk still does not depend on tracelens-adapters.
 # ---------------------------------------------------------------------------
 
 _singleton = OpenAIAdapter()

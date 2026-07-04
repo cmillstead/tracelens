@@ -31,6 +31,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
+from google.protobuf.message import Message
 from tracelens_core import score as score_mod
 from tracelens_core.generated.tlp.v2 import tlp_pb2
 
@@ -116,19 +117,14 @@ def extract_facts(events: list[tlp_pb2.Event]) -> score_mod.TraceFacts:
         even if a full snapshot exists out-of-band in CAS. Documented here
         per the task brief's explicit approval of this approximation.
       - capture_incomplete_values: count of Values with capture_incomplete
-        found by walking every event's boundary call/result Values plus any
-        `checkpoint_json`-adjacent `capture_incomplete` attribute flag emitted
-        when a checkpoint didn't fit inline.
+        found by walking every tlp.v2.Value nested anywhere under every event
+        body, plus any `checkpoint_json`-adjacent `capture_incomplete`
+        attribute flag emitted when a checkpoint didn't fit inline.
       - unspecified_boundaries: count of DISTINCT boundary_ids seen on a
-        call-bearing event whose envelope-level determinism or effect is
-        UNSPECIFIED. No `RegisterBoundary` events are emitted by the SDK yet
-        (S1.3/S1.4 scope -- adapters land in S1.6), so "RegisterBoundary
-        absent" is the common case for every boundary that DOES appear; per
-        the milestone's mapping ("boundaries whose RegisterBoundary is
-        absent, or whose determinism/effect is UNSPECIFIED"), any boundary_id
-        observed without a UNSPECIFIED envelope determinism/effect. We count
-        DISTINCT boundary_ids (not raw event occurrences) so a boundary
-        invoked many times (e.g. memory ops) is one deduction unit, not N.
+        call-bearing event whose envelope-level determinism/effect is
+        UNSPECIFIED and whose RegisterBoundary declaration is absent or also
+        UNSPECIFIED. We count DISTINCT boundary_ids (not raw event
+        occurrences) so a boundary invoked many times is one deduction unit.
       - uncaptured_nondeterminism_detected: left False in v1 -- there is no
         "audit hook" signal on the wire distinguishing a captured clock/rng/
         env read from an uncaptured one detected passively (that would be an
@@ -177,6 +173,7 @@ def extract_facts(events: list[tlp_pb2.Event]) -> score_mod.TraceFacts:
     external_inputs_present = False
     model_request_streams: dict[str, bool] = {}  # span_id -> stream flag
     stream_chunk_span_ids: set[str] = set()
+    registered_boundary_classes: dict[str, tuple[int, int]] = {}
 
     def _walk_value(value: tlp_pb2.Value | None) -> None:
         nonlocal capture_incomplete_values, any_derived_from, all_derived_from_unknown
@@ -190,6 +187,34 @@ def extract_facts(events: list[tlp_pb2.Event]) -> score_mod.TraceFacts:
                 if ref.transform != "unknown":
                     all_derived_from_unknown = False
 
+    def _walk_message_for_values(message: Message | None) -> None:
+        if message is None:
+            return
+        if isinstance(message, tlp_pb2.Value):
+            _walk_value(message)
+            return
+        for field_desc, field_value in message.ListFields():
+            if field_desc.message_type is None:
+                continue
+            if field_desc.is_repeated:
+                values = (
+                    field_value.values()
+                    if field_desc.message_type.GetOptions().map_entry
+                    else field_value
+                )
+                for item in values:
+                    if isinstance(item, Message):
+                        _walk_message_for_values(item)
+            elif isinstance(field_value, Message):
+                _walk_message_for_values(field_value)
+
+    for event in events:
+        if event.WhichOneof("body") != "register_boundary":
+            continue
+        body = event.register_boundary
+        if body.boundary_id:
+            registered_boundary_classes[body.boundary_id] = (body.determinism, body.effect)
+
     for event in events:
         if event.capture_mode == tlp_pb2.OBSERVE:
             any_observe_mode = True
@@ -198,20 +223,25 @@ def extract_facts(events: list[tlp_pb2.Event]) -> score_mod.TraceFacts:
         if body_case is None:
             continue
         body = getattr(event, body_case)
+        _walk_message_for_values(body)
 
         if body_case in _CALL_BEARING_CASES:
             call = getattr(body, "call", None)
             if call is not None:
-                _walk_value(call.input if call.HasField("input") else None)
+                registered = registered_boundary_classes.get(call.boundary_id)
+                registered_is_concrete = bool(
+                    registered
+                    and registered[0] != tlp_pb2.DETERMINISM_UNSPECIFIED
+                    and registered[1] != tlp_pb2.EFFECT_UNSPECIFIED
+                )
                 if call.boundary_id and (
-                    event.determinism == tlp_pb2.DETERMINISM_UNSPECIFIED
-                    or event.effect == tlp_pb2.EFFECT_UNSPECIFIED
+                    (
+                        event.determinism == tlp_pb2.DETERMINISM_UNSPECIFIED
+                        or event.effect == tlp_pb2.EFFECT_UNSPECIFIED
+                    )
+                    and not registered_is_concrete
                 ):
                     unspecified_boundary_ids.add(call.boundary_id)
-
-        result = getattr(body, "result", None)
-        if result is not None:
-            _walk_value(result.output if result.HasField("output") else None)
 
         if body_case == "workflow_start":
             workflow_start_checkpoint_id = body.start_checkpoint_id
@@ -390,19 +420,34 @@ async def finalize_trace(store: SQLiteTraceStore, project: str, trace_id: str) -
 
 def summary_to_public_dict(row: dict[str, Any]) -> dict[str, Any]:
     """Converts a raw `traces` table row (dict) into the API-shaped summary:
-    decodes the JSON-encoded `tags`/`deductions` columns back into
-    lists/objects for the wire response."""
+    decodes encoded list columns for the wire response."""
     result = dict(row)
     tags = result.get("tags")
     if isinstance(tags, str):
         try:
             result["tags"] = json.loads(tags)
         except (ValueError, TypeError):
-            result["tags"] = None
+            result["tags"] = []
+    elif tags is None:
+        result["tags"] = []
+    model_set = result.get("model_set")
+    if isinstance(model_set, str):
+        if model_set.startswith("["):
+            try:
+                parsed = json.loads(model_set)
+            except (ValueError, TypeError):
+                parsed = None
+            result["model_set"] = parsed if isinstance(parsed, list) else []
+        else:
+            result["model_set"] = [item for item in model_set.split(",") if item]
+    elif model_set is None:
+        result["model_set"] = []
     deductions = result.get("deductions")
     if isinstance(deductions, str):
         try:
             result["deductions"] = json.loads(deductions)
         except (ValueError, TypeError):
-            result["deductions"] = None
+            result["deductions"] = []
+    elif deductions is None:
+        result["deductions"] = []
     return result

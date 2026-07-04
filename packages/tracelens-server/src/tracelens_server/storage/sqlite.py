@@ -65,10 +65,9 @@ _INSERT_SQL = (
     f"VALUES ({', '.join('?' for _ in _EVENT_COLUMNS)})"
 )
 
-# Canonical order per CLAUDE.md rule 3: (lamport, actor_id, seq). The index
-# ix_events_trace is (project_id, trace_id, lamport, seq) -- it does NOT
-# cover actor_id, so this ORDER BY is only partially index-assisted, but rule
-# 3 is non-negotiable: wall_time NEVER participates in ordering.
+# Canonical order per AGENTS.md rule 3: (lamport, actor_id, seq). Migration
+# 0002 adds ix_events_trace_canonical to cover this order; wall_time NEVER
+# participates in ordering.
 _ORDER_BY_CANONICAL = "ORDER BY lamport ASC, actor_id ASC, seq ASC"
 
 # `traces` summary table columns, in DDL order (SPEC_4 §13.2). Used by
