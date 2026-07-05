@@ -27,6 +27,14 @@ DEFAULT_ENDPOINT = "http://127.0.0.1:9090"
 OUT_OPTION = typer.Option(None, "--out", help="Output .esb path.")
 ESB_ARGUMENT = typer.Argument(..., help="Bundle path.")
 ENTRYPOINT_OPTION = typer.Option(..., "--entrypoint", help="Entrypoint module:function.")
+OPTIONAL_ENTRYPOINT_OPTION = typer.Option(
+    None, "--entrypoint", help="Entrypoint module:function or path.py:function."
+)
+SANDBOX_CWD_OPTION = typer.Option(None, "--cwd", help="Working directory for the child.")
+SANDBOX_TIMEOUT_OPTION = typer.Option(10.0, "--timeout", help="Child kill-timeout seconds.")
+SANDBOX_ALLOW_NET_OPTION = typer.Option(
+    False, "--allow-net", help="Allow network calls in the child process."
+)
 
 
 def _schedule_browser_open(url: str) -> None:
@@ -125,22 +133,56 @@ def pull(
 def sandbox_run(
     esb: Path = ESB_ARGUMENT,
     entrypoint: str = ENTRYPOINT_OPTION,
+    cwd: Path | None = SANDBOX_CWD_OPTION,
+    timeout: float = SANDBOX_TIMEOUT_OPTION,
+    allow_net: bool = SANDBOX_ALLOW_NET_OPTION,
 ) -> None:
-    """Harnessed sandbox run lands in S2.3."""
-    _ = (esb, entrypoint)
-    console.print("[yellow]Harnessed sandbox run is planned for S2.3.[/yellow]")
-    raise typer.Exit(code=2)
+    """Run an entrypoint in the local harness and keep its spool for inspection."""
+    from tracelens_sandbox.bundle import BundleReader
+    from tracelens_sandbox.harness import HarnessSpec, run_harness
+
+    with BundleReader(esb):
+        pass
+    result = run_harness(
+        HarnessSpec(
+            entrypoint=entrypoint,
+            cwd=(cwd or Path.cwd()).resolve(),
+            timeout_s=timeout,
+            allow_network=allow_net,
+        ),
+        keep_spool=True,
+    )
+    if result.harness_error:
+        console.print(f"[red]Harness error[/red] {result.harness_error}")
+        raise typer.Exit(code=1)
+    console.print(
+        f"[green]Harness run complete[/green] {len(result.events)} event(s) -> {result.spool_dir}"
+    )
 
 
 @sandbox_app.command("verify")
 def sandbox_verify(
     esb: Path = ESB_ARGUMENT,
-    entrypoint: str = ENTRYPOINT_OPTION,
+    entrypoint: str | None = OPTIONAL_ENTRYPOINT_OPTION,
+    cwd: Path | None = SANDBOX_CWD_OPTION,
+    timeout: float = SANDBOX_TIMEOUT_OPTION,
+    allow_net: bool = SANDBOX_ALLOW_NET_OPTION,
 ) -> None:
-    """Harnessed byte-match verification lands in S2.3."""
-    _ = (esb, entrypoint)
-    console.print("[yellow]Harnessed sandbox verify is planned for S2.3.[/yellow]")
-    raise typer.Exit(code=2)
+    """Verify an ESB by rerunning its entrypoint in a local harness."""
+    from tracelens_sandbox.verify import summarize_report, verify
+
+    report = verify(
+        str(esb),
+        entrypoint=entrypoint,
+        cwd=cwd,
+        timeout_s=timeout,
+        allow_network=allow_net,
+    )
+    if report.ok:
+        console.print(f"[green]{summarize_report(report)}[/green]")
+        return
+    console.print(f"[red]{summarize_report(report)}[/red]")
+    raise typer.Exit(code=1)
 
 
 def _print_api_error(resp: object) -> None:

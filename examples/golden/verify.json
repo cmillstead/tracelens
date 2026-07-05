@@ -1,0 +1,15 @@
+{
+  "bundles": {
+    "openai.esb": {
+      "cwd": ".",
+      "entrypoint": "examples/openai_demo/app.py:main",
+      "timeout_s": 10.0
+    },
+    "record_demo.esb": {
+      "cwd": ".",
+      "entrypoint": "examples/record_demo/app.py:main",
+      "timeout_s": 10.0
+    }
+  },
+  "version": 1
+}

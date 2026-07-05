@@ -73,7 +73,7 @@ profiling, and linting are queries over the same trace. Replayability is scored 
 - Interface stubs (`NotImplementedError` with a `Spec:` docstring) are contracts: implement to
   the cited section, keep the signature, remove the stub comment when done.
 - Golden bundles under `examples/` are canonical fixtures — regenerate only deliberately
-  (`make golden`, to be added in S1.6) and review the diff like source code.
+  (`make golden`) and review the diff like source code.
 - Don't create new top-level packages, directories, or dependencies without checking SPEC_1 §3.
 - Commit style: `S<stage>.<n>: <imperative summary>` (e.g. `S1.2: implement lamport clock merge`).
 
@@ -81,4 +81,4 @@ profiling, and linting are queries over the same trace. Replayability is scored 
 
 See `docs/MILESTONE.md`. Scaffold ships with: complete `proto/tlp/v2/tlp.proto`, real
 implementations of `tracelens_core.{ids,canonical,score}`, interface stubs elsewhere, CI with
-codegen drift check and the (currently-skipped, structurally present) verification gate.
+codegen drift check and an enforced `.esb` verification gate.

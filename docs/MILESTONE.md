@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S2.3 — harnessed sandbox replay + ESB verify-gate fixtures
+**Active:** S2.4 — bounded DiffReport API shape (UI deferred)
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -13,7 +13,9 @@ optional-dependency-safe installs, fakes, focused tests, and semantic JSONL
 golden fixtures. S2.1/S2.2 replay product wedge: signed ESB freeze/export, ledger
 index, checkpoint/blob closure checks, local bundle storage/API/CLI, and trace-only
 replay through normal ingest/finalization with score gates and fake/local model
-new-sample execution.
+new-sample execution. S2.3 harnessed sandbox verification: signed non-expiring
+golden `.esb` fixtures, sidecar entrypoints, isolated subprocess execution, and an
+unskipped `make verify-gate`.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -56,8 +58,8 @@ S1.6 items (reading list: SPEC_3 §11 + SPEC_2 §7.2; see docs/spec/MASTER_SPEC.
 - [x] OpenAI fake/cassette-style demo and semantic JSONL golden fixture (`make golden-check`)
 - [x] OpenAI dynamic registration for offered tool schemas, including never-called tools
 - [x] OpenAI responses.create patch once a verified fake/real SDK surface exists
-- [x] Real `.esb` golden bundle writer/reader remains S2.1; `make verify-gate` must keep
-      the documented skip until verification can honestly run on `.esb` fixtures
+- [x] Real `.esb` golden bundle writer/reader landed in S2.1; S2.3 turns
+      `make verify-gate` into real `.esb` verification
 - [x] Anthropic messages.create sync/async patch, streaming, tool schemas, fake demo,
       and semantic JSONL golden fixture
 - [x] LiteLLM adapter vertical slice
@@ -79,18 +81,29 @@ S2.1/S2.2 items (reading list: SPEC_5 §15-§16 + SPEC_2 §7; see docs/spec/MAST
 - [x] Strict redaction strips content, preserves digests/redaction metadata, and makes bundles
       non-matchable for content overrides
 - [x] Bundle/replay SQLite accessors, API endpoints, and `tracelens freeze|pull` CLI commands
-- [x] `tracelens sandbox run|verify` remain explicit S2.3 stubs
+- [x] S2.1/S2.2 kept `tracelens sandbox run|verify` as explicit stubs until S2.3
 - [x] Trace-only replay enforces score bands, validates overrides with `TLP-4220`, tracks budget
       aborts, and routes replay events through normal ingest/finalization
 - [x] Ledger-served copied events set `served_from_ledger=true`; re-executed model request/
       response events set `attributes["new_sample"].b=true`
 
-S2.3+ deferred:
-- Harnessed sandbox process rehydration and boundary interception
+S2.3 items (reading list: SPEC_5 §16.3/§16.5 + SPEC_7 §27):
+- [x] `tracelens sandbox run` executes an entrypoint in an isolated child process and
+      keeps its local spool for inspection
+- [x] Harness child inherits only an explicit env allowlist, blocks network by default,
+      and emits events to a spool directory read by the parent
+- [x] `tracelens sandbox verify` reruns sidecar or CLI-specified entrypoints, compares
+      the boundary digest chain plus tail digests, and reports the first divergence with
+      file:line-adjacent context
+- [x] Harness timeout is reported as a harness error, never as a divergence
+- [x] Golden `.esb` fixtures for deterministic `record_demo` and adapter `openai` demos
+      have no `expires_at` and are checked by `make verify-gate`
+- [x] `examples/golden/verify.json` sidecar holds golden entrypoint metadata; no proto
+      field was added for developer entrypoints
+
+S2.4+ deferred:
 - Real hosted-provider replay clients beyond the fake/local provider interface
 - Diff UI, divergence report UX, and replay-session operational polish
-- Permanent `.esb` golden bundle verification in `make verify-gate`; current gate remains an
-  honest documented skip until fixtures and verifier are complete
 
-Next: S2.3 (harnessed sandbox replay + ESB verify-gate fixtures), with S1.7 polish backlog
-still tracked above.
+Next: S2.4 bounded DiffReport API responses with digest/ref payload caps and API-shape tests;
+S1.7 polish backlog still tracked above.

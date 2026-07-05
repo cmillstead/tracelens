@@ -9,5 +9,6 @@ ui/test-results/
 ui/playwright-report/
 .tracelens/
 *.esb
+!examples/golden/*.esb
 .pytest_cache/
 .ruff_cache/

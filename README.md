@@ -7,5 +7,5 @@ trace; four lenses over it (Timeline, Profiler, Experiments/Replay, Health).
 with per-milestone reading lists). Current milestone lives in `docs/MILESTONE.md`.
 
 Quick check: `uv sync --all-packages --dev` once, then `make check` (lint + codegen drift + tests).
-Replay verification is wired as `make verify-gate`; it currently skips until real `.esb`
-golden bundles land in S1.6/S2.
+Replay verification is enforced with `make verify-gate` against signed `.esb`
+golden bundles.

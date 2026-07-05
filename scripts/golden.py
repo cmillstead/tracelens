@@ -8,7 +8,7 @@ CONSTRAINT), then semantic-compares (ids/timestamps/lamport ignored;
 everything else exact). Regeneration is DELIBERATE: review diffs like source
 code. `--check` mode compares without writing (CI; wired as `make golden-check`).
 
-Semantic compare contract (also the seam the S2.3 verify gate will reuse):
+Semantic compare contract (also the seam the S2.3 verify gate uses):
   strip: event_id, span_id, parent_span_id, trace_id, wall_time, lamport, seq,
          checkpoint ids, sdk.version
   keep:  body type sequence, boundary_ids, invocation_index, payload content,
@@ -26,6 +26,7 @@ apps run through the exact same `FileTransport` seam `record_demo` uses.
 from __future__ import annotations
 
 import argparse
+import datetime
 import importlib.util
 import json
 import sys
@@ -33,8 +34,20 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from google.protobuf.json_format import MessageToDict, ParseDict
+from google.protobuf.message import Message
+from tracelens_core import canonical, score
+from tracelens_core.generated.tlp.v2 import tlp_pb2
+from tracelens_sandbox import contracts
+from tracelens_sandbox.bundle import BundleWriter
+from tracelens_sandbox.harness import HarnessSpec, run_harness
+from tracelens_sandbox.ledger import ReplayLedger
+from tracelens_server.finalize import extract_facts
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GOLDEN_DIR = REPO_ROOT / "examples" / "golden"
+VERIFY_SIDECAR = GOLDEN_DIR / "verify.json"
+GOLDEN_CREATED_AT = datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC)
 
 VOLATILE = {
     "event_id",
@@ -66,6 +79,11 @@ DEMOS: dict[str, str] = {
     "langgraph": "examples/langgraph_demo/app.py",  # S1.6
     "litellm": "examples/litellm_demo/app.py",  # S1.6
     "openai": "examples/openai_demo/app.py",  # S1.6
+}
+
+BUNDLE_DEMOS: dict[str, str] = {
+    "record_demo": "examples/record_demo/app.py",
+    "openai": "examples/openai_demo/app.py",
 }
 
 
@@ -101,10 +119,10 @@ def _load_events(out_dir: Path) -> list[dict]:
     return events
 
 
-def _run_demo(demo_path: str) -> list[dict]:
+def _run_demo_raw(demo_path: str) -> list[dict]:
     """Run `examples/<name>_demo/app.py`'s `main(out_dir=...)` in a fresh temp
-    spool dir and return the semantically-stripped event list, in file-append
-    (== lamport) order. The demo module is loaded by file path (not import
+    spool dir and return the raw event list, in file-append (== lamport) order.
+    The demo module is loaded by file path (not import
     path) so its own directory lands on `sys.path` first, matching how a
     developer running `uv run python app.py` from within the demo dir would
     see its local siblings (e.g. `openai_demo/fake_openai.py`)."""
@@ -126,7 +144,11 @@ def _run_demo(demo_path: str) -> list[dict]:
     finally:
         sys.path.remove(str(demo_dir))
 
-    return [strip_volatile(ev) for ev in raw_events]
+    return raw_events
+
+
+def _run_demo(demo_path: str) -> list[dict]:
+    return [strip_volatile(ev) for ev in _run_demo_raw(demo_path)]
 
 
 def _body_case(event: dict) -> str | None:
@@ -208,6 +230,148 @@ def _write_one(name: str, demo_path: str) -> int:
     return len(actual)
 
 
+def _write_bundle_one(name: str, demo_path: str) -> None:
+    run = run_harness(
+        HarnessSpec(
+            entrypoint=f"{demo_path}:main",
+            cwd=REPO_ROOT,
+            timeout_s=10.0,
+        )
+    )
+    if run.harness_error:
+        raise RuntimeError(f"golden bundle {name} harness failed: {run.harness_error}")
+    events = _primary_trace_events(run.events)
+    _assert_no_blob_refs(events, name)
+    checkpoints = _checkpoints(events)
+    replayability = _replayability(events)
+    members: dict[str, bytes] = {
+        contracts.ESB_EVENTS: tlp_pb2.EventBatch(events=events).SerializeToString(),
+        contracts.ESB_LEDGER: ReplayLedger.from_events(events).to_bytes(),
+        contracts.ESB_ENV: _env_json(checkpoints),
+    }
+    for checkpoint in checkpoints:
+        members[f"{contracts.ESB_CHECKPOINT_DIR}{checkpoint.checkpoint_id}.pb"] = (
+            checkpoint.SerializeToString()
+        )
+
+    manifest = tlp_pb2.BundleManifest(
+        bundle_version=contracts.ESB_VERSION,
+        trace_id=events[0].trace_id,
+        source_project=events[0].project_id,
+        source_env=_source_env(events),
+        replayability=replayability,
+        redaction_policy_applied="none",
+        matchable=True,
+    )
+    manifest.created_at.FromDatetime(GOLDEN_CREATED_AT)
+    BundleWriter(GOLDEN_DIR / f"{name}.esb").write(manifest, members)
+
+
+def _primary_trace_events(events: list[tlp_pb2.Event]) -> list[tlp_pb2.Event]:
+    trace_id = ""
+    for event in events:
+        if event.WhichOneof("body") == "workflow_start":
+            trace_id = event.trace_id
+            break
+    if not trace_id and events:
+        trace_id = events[0].trace_id
+    selected = [event for event in events if event.trace_id == trace_id]
+    if not selected:
+        raise RuntimeError("golden bundle demo emitted no events")
+    return selected
+
+
+def _write_verify_sidecar() -> None:
+    payload = {
+        "version": 1,
+        "bundles": {
+            f"{name}.esb": {
+                "entrypoint": f"{path}:main",
+                "cwd": ".",
+                "timeout_s": 10.0,
+            }
+            for name, path in sorted(BUNDLE_DEMOS.items())
+        },
+    }
+    VERIFY_SIDECAR.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+
+
+def _checkpoints(events: list[tlp_pb2.Event]) -> list[tlp_pb2.Checkpoint]:
+    checkpoints: list[tlp_pb2.Checkpoint] = []
+    for event in events:
+        if event.WhichOneof("body") != "checkpoint":
+            continue
+        attr = event.attributes.get("checkpoint_json")
+        if attr is None or not attr.HasField("s"):
+            raise RuntimeError(
+                f"golden bundle checkpoint lacks body: {event.checkpoint.checkpoint_id}"
+            )
+        checkpoint = tlp_pb2.Checkpoint()
+        ParseDict(json.loads(attr.s), checkpoint, ignore_unknown_fields=True)
+        checkpoints.append(checkpoint)
+    return checkpoints
+
+
+def _replayability(events: list[tlp_pb2.Event]) -> tlp_pb2.ReplayabilityManifest:
+    computed_score, band, deductions = score.compute(extract_facts(events))
+    manifest = tlp_pb2.ReplayabilityManifest(score=computed_score, band=band)
+    manifest.boundary_coverage_pct = 100
+    for deduction in deductions:
+        manifest.deductions.append(
+            tlp_pb2.Deduction(
+                code=deduction.code,
+                points=deduction.points,
+                detail=deduction.detail,
+            )
+        )
+    return manifest
+
+
+def _source_env(events: list[tlp_pb2.Event]) -> str:
+    for event in events:
+        if event.WhichOneof("body") == "workflow_start":
+            return event.workflow_start.env
+    return ""
+
+
+def _env_json(checkpoints: list[tlp_pb2.Checkpoint]) -> bytes:
+    for checkpoint in checkpoints:
+        if checkpoint.kind == tlp_pb2.Checkpoint.WORKFLOW_START and checkpoint.HasField("env"):
+            return canonical.canonicalize(
+                MessageToDict(checkpoint.env, preserving_proto_field_name=True)
+            )
+    return canonical.canonicalize({})
+
+
+def _assert_no_blob_refs(events: list[tlp_pb2.Event], name: str) -> None:
+    for event in events:
+        _walk_values(event, lambda value: _fail_on_blob(value, name))
+
+
+def _walk_values(message: Message, fn: Any) -> None:
+    if isinstance(message, tlp_pb2.Value):
+        fn(message)
+        return
+    for field, value in message.ListFields():
+        if field.message_type is None:
+            continue
+        if field.is_repeated:
+            values = value.values() if field.message_type.GetOptions().map_entry else value
+            for item in values:
+                if isinstance(item, Message):
+                    _walk_values(item, fn)
+        elif isinstance(value, Message):
+            _walk_values(value, fn)
+
+
+def _fail_on_blob(value: tlp_pb2.Value, name: str) -> None:
+    if value.WhichOneof("repr") == "blob":
+        raise RuntimeError(
+            f"golden bundle {name} references CAS blob {value.blob.digest.hex()}; "
+            "teach scripts/golden.py to include blob closure before adding this fixture"
+        )
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--check", action="store_true")
@@ -236,6 +400,12 @@ def main() -> int:
     for name, demo_path in sorted(DEMOS.items()):
         count = _write_one(name, demo_path)
         print(f"golden: wrote {count} events to examples/golden/{name}.jsonl", file=sys.stderr)
+    GOLDEN_DIR.mkdir(parents=True, exist_ok=True)
+    for name, demo_path in sorted(BUNDLE_DEMOS.items()):
+        _write_bundle_one(name, demo_path)
+        print(f"golden: wrote examples/golden/{name}.esb", file=sys.stderr)
+    _write_verify_sidecar()
+    print("golden: wrote examples/golden/verify.json", file=sys.stderr)
     return 0
 
 

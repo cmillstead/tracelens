@@ -68,6 +68,8 @@ class VerifyReport:
     final_output_digest_match: bool = False
     final_checkpoint_digest_match: bool = False
     write_digests_match: bool = False
+    harness_error: str | None = None
+    context: str = ""
 
 
 # ESB layout constants — SPEC_5 §15. bundle members are addressed by these names;
