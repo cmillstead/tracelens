@@ -19,6 +19,7 @@ import pytest
 import tracelens
 from tracelens.client import Client
 from tracelens.config import Config
+from tracelens_core import canonical
 from tracelens_core.generated.tlp.v2 import tlp_pb2
 
 # ---------------------------------------------------------------------------
@@ -468,6 +469,125 @@ def test_non_streaming_call_with_tool_calls():
         assert resp.finish_reason == "tool_calls"
     finally:
         adapter.uninstall()
+
+
+def test_tools_offered_register_dynamic_tool_boundary_inside_trace():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording(mode="record")
+    FakeCompletions.next_response = _make_response(content="No tool needed.", finish_reason="stop")
+    tool_schema = {
+        "name": "get_weather",
+        "description": "Get weather",
+        "parameters": {
+            "type": "object",
+            "properties": {"location": {"type": "string"}},
+            "required": ["location"],
+        },
+    }
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.Completions()
+
+        with tracelens.workflow("tool-registry-demo", input={"q": "weather?"}) as wf:
+            client.create(
+                model="gpt-4o",
+                messages=[{"role": "user", "content": "weather?"}],
+                tools=[{"type": "function", "function": tool_schema}],
+            )
+            wf.set_output({"status": "ok"})
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+        regs = [e.register_boundary for e in _find_events(events, "register_boundary")]
+        tool_regs = [r for r in regs if r.boundary_id == "tool:openai.get_weather"]
+
+        assert len(tool_regs) == 1, [r.boundary_id for r in regs]
+        assert tool_regs[0].determinism == tlp_pb2.NONDETERMINISTIC
+        assert tool_regs[0].effect == tlp_pb2.EXTERNAL
+        assert tool_regs[0].schema_hash == canonical.digest_json(tool_schema)
+        assert tool_regs[0].source == "dynamic"
+        assert tool_regs[0].registry_complete is False
+    finally:
+        adapter.uninstall()
+
+
+@pytest.mark.asyncio
+async def test_async_tools_offered_register_dynamic_tool_boundary_inside_trace():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai()
+    import openai.resources.chat.completions as completions_mod
+
+    transport = _init_with_recording(mode="record")
+    FakeCompletions.next_response = _make_response(content="No tool needed.", finish_reason="stop")
+    FakeCompletions.next_error = None
+    tool_schema = {
+        "name": "lookup_account",
+        "description": "Lookup account",
+        "parameters": {
+            "type": "object",
+            "properties": {"account_id": {"type": "string"}},
+            "required": ["account_id"],
+        },
+    }
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = completions_mod.AsyncCompletions()
+
+        with tracelens.workflow("async-tool-registry-demo", input={"q": "account?"}) as wf:
+            await client.create(
+                model="gpt-4o",
+                messages=[{"role": "user", "content": "account?"}],
+                tools=[{"type": "function", "function": tool_schema}],
+            )
+            wf.set_output({"status": "ok"})
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+        regs = [e.register_boundary for e in _find_events(events, "register_boundary")]
+        tool_regs = [r for r in regs if r.boundary_id == "tool:openai.lookup_account"]
+
+        assert len(tool_regs) == 1, [r.boundary_id for r in regs]
+        assert tool_regs[0].schema_hash == canonical.digest_json(tool_schema)
+        assert tool_regs[0].source == "dynamic"
+        assert tool_regs[0].registry_complete is False
+    finally:
+        adapter.uninstall()
+
+
+def test_malformed_offered_tool_does_not_drop_later_valid_tool():
+    from tracelens_adapters.openai import _emit_offered_tool_boundaries
+
+    transport = _init_with_recording(mode="record")
+    tool_schema = {
+        "name": "valid_tool",
+        "description": "A valid tool after a malformed entry",
+        "parameters": {"type": "object", "properties": {}},
+    }
+
+    with tracelens.workflow("malformed-tool-registry-demo", input={"q": "tool?"}) as wf:
+        _emit_offered_tool_boundaries(
+            {"tools_offered": [None, {"name": "valid_tool", "schema": tool_schema}]}
+        )
+        wf.set_output({"status": "ok"})
+
+    tracelens.flush(timeout_s=2.0)
+    events = transport.events()
+    regs = [e.register_boundary for e in _find_events(events, "register_boundary")]
+    tool_regs = [r for r in regs if r.boundary_id == "tool:openai.valid_tool"]
+
+    assert len(tool_regs) == 1, [r.boundary_id for r in regs]
+    assert tool_regs[0].schema_hash == canonical.digest_json(tool_schema)
+    assert tool_regs[0].source == "dynamic"
+    assert tool_regs[0].registry_complete is False
 
 
 def test_error_response_emits_model_response_with_error_status():

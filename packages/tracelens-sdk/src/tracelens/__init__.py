@@ -440,6 +440,7 @@ def _emit_register_boundary_once(
     *,
     determinism: str,
     effect: str,
+    schema_hash: bytes = b"",
     source: str = "dynamic",
     registry_complete: bool = False,
 ) -> None:
@@ -460,6 +461,7 @@ def _emit_register_boundary_once(
             boundary_id=boundary_id,
             determinism=determinism_enum,
             effect=effect_enum,
+            schema_hash=schema_hash,
             source=source,
             registry_complete=registry_complete,
         ),

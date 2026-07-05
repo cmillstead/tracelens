@@ -39,6 +39,7 @@ Implementation notes (S1.6):
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any
 
@@ -47,6 +48,7 @@ from tracelens_adapters.base import AdapterBase
 logger = logging.getLogger("tracelens.adapters.openai")
 
 BOUNDARY_ID = "model:openai.chat"
+_TOOL_NAME_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
 def _model_dump(obj: Any) -> dict[str, Any]:
@@ -188,6 +190,43 @@ def _emit_register_boundary() -> None:
         logger.warning("tracelens openai adapter: RegisterBoundary emission failed", exc_info=True)
 
 
+def _tool_boundary_id(tool_name: str) -> str:
+    safe = _TOOL_NAME_SAFE.sub("_", tool_name).strip("._-")
+    return f"tool:openai.{safe}" if safe else ""
+
+
+def _emit_offered_tool_boundaries(fields: dict[str, Any]) -> None:
+    """Register every tool schema visible in this request, including tools the
+    model never calls. SPEC_3 §11 requires adapters to populate the registry
+    for never-called visible tools so Health can later reason about dead tools.
+    """
+    import tracelens
+    from tracelens_core import canonical
+
+    for tool in fields["tools_offered"]:
+        try:
+            boundary_id = _tool_boundary_id(tool.get("name", ""))
+            if not boundary_id:
+                continue
+            try:
+                schema_hash = canonical.digest_json(tool.get("schema", {}))
+            except Exception:  # noqa: BLE001 - non-JSON schemas degrade to no schema hash.
+                schema_hash = b""
+            tracelens._emit_register_boundary_once(
+                boundary_id,
+                determinism="nondeterministic",
+                effect="external",
+                schema_hash=schema_hash,
+                source="dynamic",
+                registry_complete=False,
+            )
+        except Exception:  # noqa: BLE001 - one malformed tool must not drop the rest.
+            logger.warning(
+                "tracelens openai adapter: skipped malformed offered tool boundary",
+                exc_info=True,
+            )
+
+
 # ---------------------------------------------------------------------------
 # Shared request/response -> event emission (used by both sync and async
 # wrappers; kept provider-symmetric with the pure functions in mapping.py)
@@ -202,16 +241,12 @@ def _build_request_dict(args: tuple, kwargs: dict[str, Any]) -> dict[str, Any]:
     return request
 
 
-def _emit_model_request(request_dict: dict[str, Any]) -> str | None:
+def _emit_model_request(fields: dict[str, Any]) -> str | None:
     """Emits the ModelRequest START event. Returns the resolved model_alias
     (for logging/debug only) or None on failure. Never raises."""
     try:
         import tracelens
         from tracelens_core.generated.tlp.v2 import tlp_pb2
-
-        from tracelens_adapters.openai import mapping
-
-        fields = mapping.request_to_model_request_fields(request_dict)
 
         params = fields["params"]
         sampling_params = tlp_pb2.SamplingParams(
@@ -544,13 +579,15 @@ def _wrap_create_sync(orig_create: Any) -> Any:
     @functools.wraps(orig_create)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         request_dict = _safe_build_request(args, kwargs)
+        request_fields = _safe_map_request_fields(request_dict)
         stream_requested = bool(kwargs.get("stream", False))
+        _safe_emit_offered_tool_boundaries(request_fields)
 
         # M1 fix: push the span BEFORE emitting ModelRequest so it and every
         # ModelResponse/ModelStreamChunk for this call share one span_id.
         span_token = _push_span_safe()
 
-        _safe_emit_request(request_dict)
+        _safe_emit_request(request_fields)
 
         from tracelens import audit
 
@@ -587,11 +624,13 @@ def _wrap_create_async(orig_create: Any) -> Any:
     @functools.wraps(orig_create)
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         request_dict = _safe_build_request(args, kwargs)
+        request_fields = _safe_map_request_fields(request_dict)
         stream_requested = bool(kwargs.get("stream", False))
+        _safe_emit_offered_tool_boundaries(request_fields)
 
         span_token = _push_span_safe()
 
-        _safe_emit_request(request_dict)
+        _safe_emit_request(request_fields)
 
         from tracelens import audit
 
@@ -628,11 +667,32 @@ def _safe_build_request(args: tuple, kwargs: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
-def _safe_emit_request(request_dict: dict[str, Any]) -> None:
+def _safe_map_request_fields(request_dict: dict[str, Any]) -> dict[str, Any] | None:
     try:
-        _emit_model_request(request_dict)
+        from tracelens_adapters.openai import mapping
+
+        return mapping.request_to_model_request_fields(request_dict)
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: request mapping failed", exc_info=True)
+        return None
+
+
+def _safe_emit_request(fields: dict[str, Any] | None) -> None:
+    if fields is None:
+        return
+    try:
+        _emit_model_request(fields)
     except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
         logger.warning("tracelens openai adapter: request emission failed", exc_info=True)
+
+
+def _safe_emit_offered_tool_boundaries(fields: dict[str, Any] | None) -> None:
+    if fields is None:
+        return
+    try:
+        _emit_offered_tool_boundaries(fields)
+    except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
+        logger.warning("tracelens openai adapter: tool boundary registration failed", exc_info=True)
 
 
 def _safe_emit_response(response: Any, *, ttft_ms: float) -> None:
