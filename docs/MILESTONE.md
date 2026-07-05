@@ -51,7 +51,8 @@ S1.6 items (reading list: SPEC_3 §11 + SPEC_2 §7.2; see docs/spec/MASTER_SPEC.
 - [ ] OpenAI responses.create patch once a verified fake/real SDK surface exists
 - [ ] Real `.esb` golden bundle writer/reader remains S2.1; `make verify-gate` must keep
       the documented skip until verification can honestly run on `.esb` fixtures
-- [ ] Anthropic adapter vertical slice
+- [x] Anthropic messages.create sync/async patch, streaming, tool schemas, fake demo,
+      and semantic JSONL golden fixture
 - [ ] LiteLLM adapter vertical slice
 - [ ] LangGraph adapter vertical slice
 

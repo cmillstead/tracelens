@@ -13,6 +13,7 @@ def teardown_function() -> None:
     if noop.is_installed():
         tracelens.uninstrument("noop")
     tracelens.uninstrument("openai")
+    tracelens.uninstrument("anthropic")
 
 
 def test_instrument_unknown_adapter_raises_value_error():
@@ -51,3 +52,10 @@ def test_openai_is_public_optional_adapter_name():
     # TraceLens adapter name should still be recognized and degrade safely.
     tracelens.instrument("openai")
     tracelens.uninstrument("openai")
+
+
+def test_anthropic_is_public_optional_adapter_name():
+    # The provider SDK may not be installed in this workspace; the public
+    # TraceLens adapter name should still be recognized and degrade safely.
+    tracelens.instrument("anthropic")
+    tracelens.uninstrument("anthropic")

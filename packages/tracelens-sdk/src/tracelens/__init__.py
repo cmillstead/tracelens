@@ -1383,8 +1383,9 @@ _ENTRYPOINT_REGISTRY: dict[str, Callable[..., Any]] = {}
 _ADAPTER_REGISTRY: dict[str, str] = {
     "noop": "tracelens.integrations.noop",
     "openai": "tracelens_adapters.openai",
+    "anthropic": "tracelens_adapters.anthropic",
 }
-_OPTIONAL_ADAPTERS = {"openai"}
+_OPTIONAL_ADAPTERS = {"openai", "anthropic"}
 _installed_adapters: set[str] = set()
 _adapter_lock = threading.Lock()
 

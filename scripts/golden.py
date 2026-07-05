@@ -62,6 +62,7 @@ VOLATILE = {
 }
 
 DEMOS: dict[str, str] = {
+    "anthropic": "examples/anthropic_demo/app.py",  # S1.6
     "openai": "examples/openai_demo/app.py",  # S1.6
 }
 
