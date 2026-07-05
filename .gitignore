@@ -5,6 +5,8 @@ __pycache__/
 dist/
 node_modules/
 *.tsbuildinfo
+ui/test-results/
+ui/playwright-report/
 .tracelens/
 *.esb
 .pytest_cache/

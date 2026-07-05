@@ -7,7 +7,7 @@ import { TimelineCanvas } from "./components/TimelineCanvas.tsx";
 import { TraceList } from "./components/TraceList.tsx";
 import { getScore, getTrace, listTraces, liveUrl } from "./lib/api.ts";
 import type { TlpEvent, TraceSummary } from "./lib/api-types.ts";
-import { buildTraceModel, normalizeTlpEvent } from "./lib/trace-model.ts";
+import { buildTraceModel, firstNavigableTraceId, normalizeTlpEvent } from "./lib/trace-model.ts";
 import { filterTraceSummaries, summarizeTraceSummaries } from "./lib/trace-list.ts";
 import { resolveThemeMode, useUiPrefs, type ThemeMode } from "./lib/ui-store.ts";
 
@@ -101,8 +101,8 @@ function useLive(project: string, onFirstTrace: (traceId: string | null) => void
       if (frame.event || frame.trace_finalized) {
         queryClient.invalidateQueries({ queryKey: ["traces", project] });
       }
-      if (frame.trace_finalized) onFirstTrace(frame.trace_finalized.trace_id);
-      else if (frame.event) onFirstTrace(frame.event.trace_id);
+      const traceId = firstNavigableTraceId(frame);
+      if (traceId) onFirstTrace(traceId);
     });
     return () => ws.close();
   }, [onFirstTrace, project, queryClient]);

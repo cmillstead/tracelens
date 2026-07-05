@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildTraceModel, normalizeTlpEvent, type EventLike } from "../trace-model.ts";
+import {
+  buildTraceModel,
+  firstNavigableTraceId,
+  normalizeTlpEvent,
+  type EventLike,
+} from "../trace-model.ts";
 import type { TlpEvent } from "../api-types.ts";
 
 const T0 = "2026-07-02T10:00:00.000Z";
@@ -110,6 +115,70 @@ test("normalizes preserved-name proto JSON event into timeline input", () => {
     body: "tool_end",
     status: "ERROR",
   });
+});
+
+test("normalizes boundary labels for user-facing span rows", () => {
+  const raw: TlpEvent = {
+    event_id: "evt-2",
+    trace_id: "trc-1",
+    span_id: "span-2",
+    parent_span_id: "root",
+    actor_id: "main",
+    project_id: "proj",
+    wall_time: at(43),
+    lamport: "3",
+    seq: "2",
+    phase: "START",
+    determinism: "NONDETERMINISTIC",
+    effect: "EXTERNAL",
+    capture_mode: "RECORD",
+    step_start: { call: { boundary_id: "step:model-ish-call" } },
+  };
+
+  const event = normalizeTlpEvent(raw);
+  assert.equal(event.label, "model-ish-call");
+  const model = buildTraceModel([event]);
+  assert.equal(model.rows[0].name, "model-ish-call");
+});
+
+test("live navigation waits for workflow start or finalization", () => {
+  const workflowStart: TlpEvent = {
+    event_id: "evt-3",
+    trace_id: "trc-workflow",
+    span_id: "span-3",
+    actor_id: "main",
+    project_id: "proj",
+    wall_time: at(44),
+    lamport: "4",
+    seq: "3",
+    phase: "START",
+    determinism: "DETERMINISTIC",
+    effect: "INTERNAL",
+    capture_mode: "RECORD",
+    workflow_start: { workflow_name: "record-demo" },
+  };
+  const setupEvent: TlpEvent = {
+    event_id: "evt-4",
+    trace_id: "trc-setup",
+    span_id: "span-4",
+    actor_id: "main",
+    project_id: "proj",
+    wall_time: at(45),
+    lamport: "5",
+    seq: "4",
+    phase: "POINT",
+    determinism: "DETERMINISTIC",
+    effect: "INTERNAL",
+    capture_mode: "RECORD",
+    register_boundary: { boundary_id: "step:model-ish-call" },
+  };
+
+  assert.equal(firstNavigableTraceId({ event: setupEvent }), null);
+  assert.equal(firstNavigableTraceId({ event: workflowStart }), "trc-workflow");
+  assert.equal(
+    firstNavigableTraceId({ trace_finalized: { trace_id: "trc-final" } }),
+    "trc-final",
+  );
 });
 
 test("10k spans build fast enough for first-paint budget", () => {

@@ -2,7 +2,14 @@
 name = "tracelens-server"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["tracelens-core", "fastapi>=0.111", "uvicorn>=0.30", "aiosqlite>=0.20", "lark>=1.1"]
+dependencies = [
+  "tracelens-core",
+  "fastapi>=0.111",
+  "uvicorn>=0.30",
+  "websockets>=14.0",
+  "aiosqlite>=0.20",
+  "lark>=1.1",
+]
 
 [build-system]
 requires = ["hatchling"]

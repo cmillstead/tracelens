@@ -17,6 +17,7 @@ npm install
 npm run dev      # Vite dev server, proxies API/WS to :9090
 npm run build    # writes the FastAPI-served static bundle
 npm test
+npm run test:e2e # expects the scripts/ui_e2e.py harness env
 ```
 
 Repo-level shortcuts:
@@ -24,6 +25,8 @@ Repo-level shortcuts:
 ```bash
 make ui
 make ui-core-test
+make ui-e2e      # starts real FastAPI server, seeds record_demo, runs Playwright
+make ui-check
 ```
 
 Reading list: SPEC_6 §21 + SPEC_4 §14. Exit criteria live in `docs/MILESTONE.md`.

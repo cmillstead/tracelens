@@ -9,7 +9,7 @@
  * Dependency-free and DOM-free: testable under `node --test`.
  */
 
-import type { TlpEvent } from "./api-types.ts";
+import type { TlpEvent, TraceSummary } from "./api-types.ts";
 
 /** Wire-shaped input event. Field names are the server's preserved-field-name
  * (snake_case) dialect per [DECISION R2] -- these mirror TlpEvent
@@ -25,6 +25,7 @@ export interface EventLike {
   wall_time: string; // RFC3339 — display/geometry only, never ordering
   body: string; // oneof case name, e.g. "model_request", "tool_end", "router"
   status?: string; // extracted hot column when available
+  label?: string; // human-friendly boundary/workflow name for UI rows
 }
 
 export type SpanClass =
@@ -70,8 +71,39 @@ function statusOf(body: unknown): string | undefined {
   return typeof maybeResult?.status === "string" ? maybeResult.status : undefined;
 }
 
+function recordOf(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function stripBoundaryClass(boundaryId: string): string {
+  const index = boundaryId.indexOf(":");
+  return index >= 0 ? boundaryId.slice(index + 1) : boundaryId;
+}
+
+function labelOf(bodyCase: string, body: unknown): string | undefined {
+  const record = recordOf(body);
+  if (!record) return undefined;
+
+  const field =
+    bodyCase === "workflow_start" && typeof record.workflow_name === "string"
+      ? record.workflow_name
+      : bodyCase === "router" && typeof record.router_name === "string"
+        ? record.router_name
+        : bodyCase === "validation" && typeof record.validator === "string"
+          ? record.validator
+          : undefined;
+  if (field) return field;
+
+  const call = recordOf(record.call);
+  const boundaryId = call?.boundary_id;
+  return typeof boundaryId === "string" && boundaryId ? stripBoundaryClass(boundaryId) : undefined;
+}
+
 export function normalizeTlpEvent(event: TlpEvent): EventLike {
   const body = bodyCaseOf(event);
+  const label = labelOf(body, event[body]);
   return {
     event_id: event.event_id,
     span_id: event.span_id,
@@ -81,7 +113,25 @@ export function normalizeTlpEvent(event: TlpEvent): EventLike {
     wall_time: event.wall_time,
     body,
     status: statusOf(event[body]),
+    ...(label ? { label } : {}),
   };
+}
+
+export interface LiveFrameLike {
+  event?: TlpEvent;
+  trace_finalized?: Pick<TraceSummary, "trace_id">;
+}
+
+export function firstNavigableTraceId(frame: LiveFrameLike): string | null {
+  if (frame.trace_finalized) return frame.trace_finalized.trace_id;
+  // Pre-workflow setup events can arrive first; the UI flips only once a real
+  // workflow span exists, or when finalization announces an inspectable trace.
+  if (frame.event && bodyCaseOf(frame.event) === "workflow_start") return frame.event.trace_id;
+  return null;
+}
+
+function spanName(e: EventLike): string {
+  return e.label ? e.label : e.body;
 }
 
 export interface Marker {
@@ -136,7 +186,7 @@ export function buildTraceModel(events: EventLike[]): TraceModel {
         spanId: e.span_id,
         parentSpanId: e.parent_span_id ?? null,
         cls: CLASS_OF_BODY[e.body] ?? "step",
-        name: e.body,
+        name: spanName(e),
         actorId: e.actor_id,
         depth: 0,
         row: -1,
@@ -161,7 +211,7 @@ export function buildTraceModel(events: EventLike[]): TraceModel {
     if (e.phase === "START") {
       const s = ensureSpan(e);
       s.t0 = Math.min(s.t0, t);
-      s.name = e.body;
+      s.name = spanName(e);
       s.cls = CLASS_OF_BODY[e.body] ?? "step";
     } else if (e.phase === "END") {
       const s = ensureSpan(e);

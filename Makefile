@@ -1,4 +1,4 @@
-.PHONY: check lint test codegen codegen-check verify-gate ui ui-build ui-build-check ui-core-test ui-check ui-dev
+.PHONY: check lint test codegen codegen-check verify-gate ui ui-build ui-build-check ui-core-test ui-e2e ui-check ui-dev
 check: lint codegen-check test
 lint:
 	uv run ruff check packages scripts
@@ -30,8 +30,11 @@ ui-build-check:
 ui-core-test:
 	npm --prefix ui test
 
+ui-e2e: ui-build
+	uv run python scripts/ui_e2e.py
+
 # UI changes should run this explicit gate; `check` stays the core Python/proto gate.
-ui-check: ui-build-check ui-core-test
+ui-check: ui-build-check ui-core-test ui-e2e
 
 ui-dev:
 	npm --prefix ui run dev

@@ -37,7 +37,7 @@ S1.5 items (reading list: SPEC_6 §21 + SPEC_4 §14; see docs/spec/MASTER_SPEC.m
 - [x] Trace detail: canvas waterfall timeline, SpanTree, Inspector tabs (Overview/Input/
   Output/Raw/Provenance), payload renderers (chat messages, doc lists)
 - [x] Live view over WS; onboarding empty state with live first-event flip
-- [ ] Playwright e2e on demo data; `tracelens ui` opens browser to working UI
+- [x] Playwright e2e on demo data; `tracelens ui` opens browser to working UI
 
 Exit criteria: golden-demo trace fully inspectable in browser at 60fps; onboarding
 empty-state flip works; Playwright suite green in CI.
