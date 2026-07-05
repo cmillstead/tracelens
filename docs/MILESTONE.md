@@ -1,13 +1,16 @@
 # Current Milestone
 
-**Active:** S1.6 — Adapters wave 1 + golden fixtures
+**Active:** S1.7 — OSS polish
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
 with replayability scoring, query API (/api/v2 traces|events|score|meta), WS live tail,
 `tracelens ui` CLI, spool import, React timeline/inspector/live UI, Playwright demo-data
 e2e. E2E: record_demo → server → queryable trace, score 100/sound after S1 hardening
-boundary declarations.
+boundary declarations. S1.6 Adapters wave 1: OpenAI chat+responses, Anthropic
+messages, LiteLLM callbacks, LangGraph node/router/checkpointer slice; all ship
+optional-dependency-safe installs, fakes, focused tests, and semantic JSONL
+golden fixtures.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -48,17 +51,17 @@ S1.6 items (reading list: SPEC_3 §11 + SPEC_2 §7.2; see docs/spec/MASTER_SPEC.
 - [x] OpenAI chat.completions sync/async patch, request/response mapping, stream chunks
 - [x] OpenAI fake/cassette-style demo and semantic JSONL golden fixture (`make golden-check`)
 - [x] OpenAI dynamic registration for offered tool schemas, including never-called tools
-- [ ] OpenAI responses.create patch once a verified fake/real SDK surface exists
-- [ ] Real `.esb` golden bundle writer/reader remains S2.1; `make verify-gate` must keep
+- [x] OpenAI responses.create patch once a verified fake/real SDK surface exists
+- [x] Real `.esb` golden bundle writer/reader remains S2.1; `make verify-gate` must keep
       the documented skip until verification can honestly run on `.esb` fixtures
 - [x] Anthropic messages.create sync/async patch, streaming, tool schemas, fake demo,
       and semantic JSONL golden fixture
-- [ ] LiteLLM adapter vertical slice
-- [ ] LangGraph adapter vertical slice
+- [x] LiteLLM adapter vertical slice
+- [x] LangGraph adapter vertical slice
 
 Exit criteria: each shipped adapter has a runnable example, semantic golden fixture,
 safe optional dependency behavior, no host-app raises, and complete boundary/value
 capture for the supported surface. The replay verification gate is not faked before
 real ESB + verifier support lands.
 
-Next: S1.7 (OSS polish) after adapter wave 1 is actually complete.
+Next: S1.7 (OSS polish).

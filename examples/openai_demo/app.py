@@ -61,6 +61,7 @@ def main(out_dir: Path | None = None) -> str:
         import openai
 
         client = openai.resources.chat.completions.Completions()
+        responses_client = openai.resources.responses.Responses()
 
         with tracelens.workflow(
             "openai-demo", input={"user_msg": "hello, then check the weather"}
@@ -116,6 +117,19 @@ def main(out_dir: Path | None = None) -> str:
                     if delta is not None and delta.content:
                         collected_content.append(delta.content)
                 s2.set_output({"streamed_content": "".join(collected_content)})
+
+            with tracelens.step(
+                "responses-hello",
+                input={"prompt": "say hello through responses"},
+                determinism="deterministic",
+                effect="pure",
+            ) as s3:
+                responses_result = responses_client.create(
+                    model="gpt-4o",
+                    input=[{"role": "user", "content": "say hello"}],
+                    max_output_tokens=64,
+                )
+                s3.set_output({"content": responses_result.output_text})
 
             wf.set_output({"status": "ok"})
 

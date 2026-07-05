@@ -99,7 +99,32 @@ class FakeAsyncCompletions:
         return FakeCompletions.next_response
 
 
-def _install_fake_openai() -> None:
+class FakeResponses:
+    next_response: SimpleNamespace | None = None
+    next_error: Exception | None = None
+    next_stream_events: list[SimpleNamespace] | None = None
+    calls: list[dict] = []
+
+    def create(self, **kwargs):
+        FakeResponses.calls.append(kwargs)
+        if FakeResponses.next_error is not None:
+            raise FakeResponses.next_error
+        if kwargs.get("stream"):
+            return iter(FakeResponses.next_stream_events or [])
+        return FakeResponses.next_response
+
+
+class FakeAsyncResponses:
+    calls: list[dict] = []
+
+    async def create(self, **kwargs):
+        FakeAsyncResponses.calls.append(kwargs)
+        if FakeResponses.next_error is not None:
+            raise FakeResponses.next_error
+        return FakeResponses.next_response
+
+
+def _install_fake_openai(*, include_responses: bool = False) -> None:
     openai_mod = types.ModuleType("openai")
     resources_mod = types.ModuleType("openai.resources")
     chat_mod = types.ModuleType("openai.resources.chat")
@@ -114,6 +139,13 @@ def _install_fake_openai() -> None:
     resources_mod.chat = chat_mod
     chat_mod.completions = completions_mod
 
+    if include_responses:
+        responses_mod = types.ModuleType("openai.resources.responses")
+        responses_mod.Responses = FakeResponses
+        responses_mod.AsyncResponses = FakeAsyncResponses
+        resources_mod.responses = responses_mod
+        sys.modules["openai.resources.responses"] = responses_mod
+
     sys.modules["openai"] = openai_mod
     sys.modules["openai.resources"] = resources_mod
     sys.modules["openai.resources.chat"] = chat_mod
@@ -124,10 +156,16 @@ def _install_fake_openai() -> None:
     FakeCompletions.next_stream_chunks = None
     FakeCompletions.calls = []
     FakeAsyncCompletions.calls = []
+    FakeResponses.next_response = None
+    FakeResponses.next_error = None
+    FakeResponses.next_stream_events = None
+    FakeResponses.calls = []
+    FakeAsyncResponses.calls = []
 
 
 def _uninstall_fake_openai() -> None:
     for mod in (
+        "openai.resources.responses",
         "openai.resources.chat.completions",
         "openai.resources.chat",
         "openai.resources",
@@ -155,6 +193,38 @@ def _make_response(
             prompt_tokens_details=SimpleNamespace(cached_tokens=2),
         ),
     )
+
+
+def _make_responses_response() -> SimpleNamespace:
+    return SimpleNamespace(
+        id="resp_abc123",
+        model="gpt-4o-2024-08-06",
+        status="completed",
+        output=[
+            SimpleNamespace(
+                type="message",
+                role="assistant",
+                content=[SimpleNamespace(type="output_text", text="Hello from Responses.")],
+            ),
+            SimpleNamespace(
+                type="function_call",
+                id="fc_1",
+                call_id="call_resp_1",
+                name="get_weather",
+                arguments='{"location": "Boston"}',
+            ),
+        ],
+        output_text="Hello from Responses.",
+        usage=SimpleNamespace(
+            input_tokens=12,
+            output_tokens=6,
+            input_tokens_details=SimpleNamespace(cached_tokens=4),
+        ),
+    )
+
+
+def _response_stream_event(event_type: str, **kwargs) -> SimpleNamespace:
+    return SimpleNamespace(type=event_type, **kwargs)
 
 
 def _find_events(events, case: str):
@@ -244,6 +314,143 @@ def test_non_streaming_call_emits_full_field_accurate_sequence():
 
         # M1: ModelRequest and ModelResponse for this ONE call share a span_id.
         assert events[1].span_id == events[2].span_id
+    finally:
+        adapter.uninstall()
+
+
+def test_responses_create_emits_full_sequence_and_own_boundary():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai(include_responses=True)
+    import openai.resources.responses as responses_mod
+
+    transport = _init_with_recording()
+    FakeResponses.next_response = _make_responses_response()
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = responses_mod.Responses()
+        result = client.create(
+            model="gpt-4o",
+            input=[{"role": "user", "content": "hi"}],
+            max_output_tokens=128,
+            tools=[
+                {
+                    "type": "function",
+                    "name": "get_weather",
+                    "parameters": {"type": "object", "properties": {}},
+                }
+            ],
+        )
+        assert result is FakeResponses.next_response
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+        reg_ids = [
+            e.register_boundary.boundary_id for e in _find_events(events, "register_boundary")
+        ]
+        assert "model:openai.chat" in reg_ids
+        assert "model:openai.responses" in reg_ids
+
+        req = _find_events(events, "model_request")[0].model_request
+        assert req.provider == "openai"
+        assert req.call.boundary_id == "model:openai.responses"
+        assert req.model_alias == "gpt-4o"
+        assert req.params.max_tokens == 128
+        assert req.tools_offered[0].name == "get_weather"
+
+        resp = _find_events(events, "model_response")[0].model_response
+        assert resp.provider_response_id == "resp_abc123"
+        assert resp.finish_reason == "completed"
+        assert resp.result.metrics.tokens_in == 12
+        assert resp.result.metrics.tokens_out == 6
+        assert resp.result.metrics.tokens_cached == 4
+        assert resp.tool_calls[0].tool_call_id == "call_resp_1"
+        assert resp.tool_calls[0].name == "get_weather"
+    finally:
+        adapter.uninstall()
+
+
+def test_responses_streaming_emits_chunks_and_final_response():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai(include_responses=True)
+    import openai.resources.responses as responses_mod
+
+    transport = _init_with_recording()
+    FakeResponses.next_stream_events = [
+        _response_stream_event(
+            "response.created",
+            response=SimpleNamespace(id="resp_stream", model="gpt-4o-2024-08-06"),
+        ),
+        _response_stream_event("response.output_text.delta", delta="Hello"),
+        _response_stream_event("response.output_text.delta", delta=" world"),
+        _response_stream_event(
+            "response.function_call_arguments.delta",
+            item_id="fc_1",
+            call_id="call_resp_1",
+            name="get_weather",
+            delta='{"location":"Boston"}',
+        ),
+        _response_stream_event(
+            "response.completed",
+            response=SimpleNamespace(
+                id="resp_stream",
+                model="gpt-4o-2024-08-06",
+                status="completed",
+                usage=SimpleNamespace(
+                    input_tokens=10,
+                    output_tokens=5,
+                    input_tokens_details=SimpleNamespace(cached_tokens=3),
+                ),
+            ),
+        ),
+    ]
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = responses_mod.Responses()
+        stream = client.create(model="gpt-4o", input="hi", stream=True)
+        assert len(list(stream)) == 5
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+        chunk_types = [
+            e.model_stream_chunk.delta_type for e in _find_events(events, "model_stream_chunk")
+        ]
+        assert chunk_types[:3] == ["text", "text", "tool_call_arguments"]
+        assert chunk_types[-1] == "final"
+
+        resp = _find_events(events, "model_response")[0].model_response
+        assert resp.provider_response_id == "resp_stream"
+        assert resp.result.metrics.tokens_cached == 3
+        assert resp.tool_calls[0].tool_call_id == "call_resp_1"
+    finally:
+        adapter.uninstall()
+
+
+@pytest.mark.asyncio
+async def test_async_responses_create_emits_full_sequence():
+    from tracelens_adapters.openai import OpenAIAdapter
+
+    _install_fake_openai(include_responses=True)
+    import openai.resources.responses as responses_mod
+
+    transport = _init_with_recording()
+    FakeResponses.next_response = _make_responses_response()
+
+    adapter = OpenAIAdapter()
+    try:
+        adapter.install()
+        client = responses_mod.AsyncResponses()
+        result = await client.create(model="gpt-4o", input="hi")
+        assert result is FakeResponses.next_response
+
+        tracelens.flush(timeout_s=2.0)
+        req = _find_events(transport.events(), "model_request")[0].model_request
+        assert req.call.boundary_id == "model:openai.responses"
     finally:
         adapter.uninstall()
 

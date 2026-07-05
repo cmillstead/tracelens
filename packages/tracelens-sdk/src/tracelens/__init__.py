@@ -1384,8 +1384,10 @@ _ADAPTER_REGISTRY: dict[str, str] = {
     "noop": "tracelens.integrations.noop",
     "openai": "tracelens_adapters.openai",
     "anthropic": "tracelens_adapters.anthropic",
+    "litellm": "tracelens_adapters.litellm",
+    "langgraph": "tracelens_adapters.langgraph",
 }
-_OPTIONAL_ADAPTERS = {"openai", "anthropic"}
+_OPTIONAL_ADAPTERS = {"openai", "anthropic", "litellm", "langgraph"}
 _installed_adapters: set[str] = set()
 _adapter_lock = threading.Lock()
 

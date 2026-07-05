@@ -43,6 +43,9 @@ CLIENT_DEFAULTS: dict[str, Any] = {
     "presence_penalty": 0.0,
 }
 
+CHAT_BOUNDARY_ID = "model:openai.chat"
+RESPONSES_BOUNDARY_ID = "model:openai.responses"
+
 _NOT_GIVEN_SENTINELS = (None,)
 
 
@@ -131,6 +134,7 @@ def request_to_model_request_fields(
     response_format = resolved.get("response_format")
 
     return {
+        "boundary_id": CHAT_BOUNDARY_ID,
         "call_input": resolved,
         "provider": provider,
         "model_alias": model_alias,
@@ -140,6 +144,101 @@ def request_to_model_request_fields(
         "response_format": response_format,
         "stream": bool(resolved.get("stream", False)),
     }
+
+
+def responses_request_to_model_request_fields(
+    request: dict[str, Any],
+    *,
+    provider: str = "openai",
+) -> dict[str, Any]:
+    """Map `responses.create(**request)` kwargs to `ModelRequest` fields.
+
+    The Responses API accepts `input` rather than `messages` and function
+    tools are represented directly as `{type:"function", name, parameters}`.
+    Keep the full resolved request in call.input and map known sampling fields
+    into SamplingParams.
+    """
+    resolved = resolve_request_params(request)
+    model_alias = str(resolved.get("model", ""))
+
+    max_tokens = resolved.get("max_output_tokens")
+    if max_tokens is None:
+        max_tokens = resolved.get("max_tokens")
+
+    params: dict[str, Any] = {
+        "temperature": resolved.get("temperature"),
+        "max_tokens": max_tokens,
+        "top_p": resolved.get("top_p"),
+        "top_k": None,
+        "stop": _normalize_stop(resolved.get("stop")),
+        "frequency_penalty": resolved.get("frequency_penalty"),
+        "presence_penalty": resolved.get("presence_penalty"),
+        "tool_choice": _normalize_responses_tool_choice(resolved.get("tool_choice")),
+        "provider_flags": _responses_provider_flags(resolved),
+    }
+
+    tools_offered = []
+    for tool in resolved.get("tools") or []:
+        if not isinstance(tool, dict):
+            continue
+        name = tool.get("name", "")
+        if not name:
+            fn = tool.get("function", {}) or {}
+            name = fn.get("name", "")
+        tools_offered.append({"name": str(name), "schema": tool})
+
+    return {
+        "boundary_id": RESPONSES_BOUNDARY_ID,
+        "call_input": resolved,
+        "provider": provider,
+        "model_alias": model_alias,
+        "params": params,
+        "tools_offered": tools_offered,
+        "seed": resolved.get("seed"),
+        "response_format": resolved.get("text") or resolved.get("response_format"),
+        "stream": bool(resolved.get("stream", False)),
+    }
+
+
+def _normalize_responses_tool_choice(tool_choice: Any) -> str:
+    if tool_choice is None:
+        return "auto"
+    if isinstance(tool_choice, str):
+        return tool_choice
+    if isinstance(tool_choice, dict):
+        if tool_choice.get("type") == "function":
+            function = tool_choice.get("function", {}) or {}
+            name = tool_choice.get("name") or function.get("name", "")
+            return f"tool:{name}" if name else "auto"
+        return str(tool_choice.get("type", "auto"))
+    return "auto"
+
+
+def _responses_provider_flags(resolved: dict[str, Any]) -> dict[str, str]:
+    known = {
+        "model",
+        "input",
+        "instructions",
+        "tools",
+        "tool_choice",
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "max_output_tokens",
+        "stop",
+        "frequency_penalty",
+        "presence_penalty",
+        "seed",
+        "response_format",
+        "text",
+        "stream",
+    }
+    flags: dict[str, str] = {}
+    for key, value in resolved.items():
+        if key in known or value is None:
+            continue
+        flags[key] = value if isinstance(value, str) else json.dumps(value, default=str)
+    return flags
 
 
 def _normalize_stop(stop: Any) -> list[str]:
@@ -240,6 +339,48 @@ def response_to_model_response_fields(response: dict[str, Any]) -> dict[str, Any
         "provider_response_id": response.get("id", "") or "",
         "status": "success",
     }
+
+
+def responses_response_to_model_response_fields(response: dict[str, Any]) -> dict[str, Any]:
+    """Map a non-streaming Responses API object to `ModelResponse` fields."""
+    output = response.get("output") or []
+    output_text = response.get("output_text")
+    usage_raw = response.get("usage") or {}
+    input_details = usage_raw.get("input_tokens_details") or {}
+    cached = input_details.get("cached_tokens", 0) if isinstance(input_details, dict) else 0
+    usage = {
+        "tokens_in": usage_raw.get("input_tokens", 0) or 0,
+        "tokens_out": usage_raw.get("output_tokens", 0) or 0,
+        "tokens_cached": cached or 0,
+    }
+    model_snapshot = response.get("model") or ""
+    finish_reason = response.get("status") or "completed"
+
+    return {
+        "output_content": {"output": output, "output_text": output_text},
+        "finish_reason": finish_reason,
+        "tool_calls": _responses_tool_calls(output),
+        "usage": usage,
+        "model_snapshot": model_snapshot,
+        "snapshot_unavailable_reason": "" if model_snapshot else "provider_omitted_model_field",
+        "provider_response_id": response.get("id", "") or "",
+        "status": "success" if finish_reason not in ("failed", "cancelled") else "error",
+    }
+
+
+def _responses_tool_calls(output: list[Any]) -> list[dict[str, Any]]:
+    tool_calls: list[dict[str, Any]] = []
+    for item in output:
+        if not isinstance(item, dict) or item.get("type") != "function_call":
+            continue
+        tool_calls.append(
+            {
+                "tool_call_id": item.get("call_id") or item.get("id", "") or "",
+                "name": item.get("name", "") or "",
+                "arguments": _parse_arguments(item.get("arguments", "")),
+            }
+        )
+    return tool_calls
 
 
 def _parse_arguments(raw: Any) -> Any:
@@ -493,6 +634,148 @@ class StreamAccumulator:
             "provider_response_id": self._provider_response_id,
             "status": "success",
         }
+
+
+class ResponsesStreamAccumulator:
+    """Pure accumulator for streamed OpenAI Responses API events."""
+
+    def __init__(self, *, request_start_ms: float = 0.0) -> None:
+        self._ordinal = 0
+        self._text_parts: list[str] = []
+        self._function_calls: dict[str, dict[str, Any]] = {}
+        self._model_snapshot = ""
+        self._provider_response_id = ""
+        self._status = "completed"
+        self._usage: dict[str, Any] | None = None
+        self._first_chunk_ms: float | None = None
+        self._request_start_ms = request_start_ms
+
+    @property
+    def ttft_ms(self) -> float | None:
+        if self._first_chunk_ms is None:
+            return None
+        return self._first_chunk_ms - self._request_start_ms
+
+    def add_chunk(self, event: dict[str, Any], *, now_ms: float) -> list[dict[str, Any]]:
+        if self._first_chunk_ms is None:
+            self._first_chunk_ms = now_ms
+
+        event_type = event.get("type", "")
+        emitted: list[dict[str, Any]] = []
+
+        response = event.get("response") or {}
+        if isinstance(response, dict):
+            self._merge_response(response)
+
+        if event_type == "response.output_text.delta":
+            delta = event.get("delta", "")
+            self._text_parts.append(delta)
+            emitted.append(self._chunk("text", delta, now_ms))
+        elif event_type == "response.function_call_arguments.delta":
+            key = str(event.get("item_id") or event.get("output_index") or 0)
+            buf = self._function_calls.setdefault(
+                key,
+                {
+                    "id": event.get("item_id", "") or "",
+                    "call_id": event.get("call_id", "") or "",
+                    "name": event.get("name", "") or "",
+                    "arguments": "",
+                },
+            )
+            if event.get("call_id"):
+                buf["call_id"] = event["call_id"]
+            if event.get("name"):
+                buf["name"] = event["name"]
+            delta = event.get("delta", "")
+            buf["arguments"] += delta
+            emitted.append(
+                self._chunk(
+                    "tool_call_arguments",
+                    {"item_id": key, "arguments_delta": delta},
+                    now_ms,
+                )
+            )
+        elif event_type == "response.output_item.done":
+            item = event.get("item") or {}
+            if isinstance(item, dict) and item.get("type") == "function_call":
+                key = str(item.get("id") or item.get("call_id") or len(self._function_calls))
+                self._function_calls[key] = dict(item)
+        elif event_type in ("response.completed", "response.failed", "response.cancelled"):
+            self._status = event_type.split(".")[-1]
+
+        return emitted
+
+    def _merge_response(self, response: dict[str, Any]) -> None:
+        if response.get("id"):
+            self._provider_response_id = response["id"]
+        if response.get("model"):
+            self._model_snapshot = response["model"]
+        if response.get("status"):
+            self._status = response["status"]
+        if response.get("usage"):
+            self._usage = response["usage"]
+
+    def _chunk(self, delta_type: str, delta: Any, now_ms: float) -> dict[str, Any]:
+        first_chunk_ms = self._first_chunk_ms if self._first_chunk_ms is not None else now_ms
+        chunk = {
+            "ordinal": self._ordinal,
+            "delta_type": delta_type,
+            "delta": delta,
+            "cumulative_digest": self._cumulative_digest(),
+            "offset_ms": now_ms - first_chunk_ms,
+            "final": False,
+            "cancellation": "",
+        }
+        self._ordinal += 1
+        return chunk
+
+    def force_flush(self, *, now_ms: float) -> dict[str, Any]:
+        first_chunk_ms = self._first_chunk_ms if self._first_chunk_ms is not None else now_ms
+        chunk = {
+            "ordinal": self._ordinal,
+            "delta_type": "final",
+            "delta": None,
+            "cumulative_digest": self._cumulative_digest(),
+            "offset_ms": now_ms - first_chunk_ms,
+            "final": True,
+            "cancellation": "",
+        }
+        self._ordinal += 1
+        return chunk
+
+    def finalize(self) -> dict[str, Any]:
+        output = []
+        if self._text_parts:
+            output.append(
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "".join(self._text_parts)}],
+                }
+            )
+        for item in self._function_calls.values():
+            output.append(
+                {
+                    "type": "function_call",
+                    "id": item.get("id", ""),
+                    "call_id": item.get("call_id") or item.get("id", ""),
+                    "name": item.get("name", ""),
+                    "arguments": item.get("arguments", ""),
+                }
+            )
+        response = {
+            "id": self._provider_response_id,
+            "model": self._model_snapshot,
+            "status": self._status,
+            "output": output,
+            "output_text": "".join(self._text_parts) if self._text_parts else None,
+            "usage": self._usage or {},
+        }
+        return responses_response_to_model_response_fields(response)
+
+    def _cumulative_digest(self) -> bytes:
+        material = {"text": "".join(self._text_parts), "function_calls": self._function_calls}
+        return hashlib.sha256(_canonical_bytes(material)).digest()
 
 
 def now_ms() -> float:

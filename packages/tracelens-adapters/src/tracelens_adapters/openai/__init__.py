@@ -19,13 +19,10 @@ Implementation notes (S1.6):
     `openai` package is not a dependency and may not be importable at all (no
     network in CI) — `install()` degrades to a warn-once no-op rather than
     raising when the import fails (CLAUDE.md rule 12).
-  - Only `openai.resources.chat.completions.Completions.create` (+ Async) are
-    patched in this milestone. `responses.Responses.create` is named in SPEC_3
-    §11's table for completeness but the fake/real SDK surface exercised by
-    this milestone's tests and demo is chat.completions; patching it is left as
-    a follow-up (documented deviation, see the milestone report) rather than
-    guessed at without a real `openai.resources.responses` shape to verify
-    against.
+  - `openai.resources.chat.completions.Completions.create` and
+    `openai.resources.responses.Responses.create` (+ Async) are patched in
+    this milestone. The Responses surface is covered by a local fake SDK shape
+    and tests, keeping CI independent of the optional provider package.
   - The pure mapping (request/response/chunk dict -> TLP/2 body fields) lives
     in `mapping.py`, dependency-free of `openai`/`tracelens`/`tracelens_core`,
     so it is unit-testable without any of those installed. This module is the
@@ -48,6 +45,7 @@ from tracelens_adapters.base import AdapterBase
 logger = logging.getLogger("tracelens.adapters.openai")
 
 BOUNDARY_ID = "model:openai.chat"
+RESPONSES_BOUNDARY_ID = "model:openai.responses"
 _TOOL_NAME_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -98,6 +96,10 @@ class OpenAIAdapter(AdapterBase):
         self._orig_acreate: Any = None
         self._patched_cls: Any = None
         self._patched_async_cls: Any = None
+        self._orig_responses_create: Any = None
+        self._orig_responses_acreate: Any = None
+        self._patched_responses_cls: Any = None
+        self._patched_async_responses_cls: Any = None
 
     def declare_boundaries(self) -> list:
         from tracelens_core.registry import BoundaryDecl
@@ -132,7 +134,7 @@ class OpenAIAdapter(AdapterBase):
             )
             return
 
-        _emit_register_boundary()
+        _emit_register_boundary(BOUNDARY_ID)
 
         completions_cls = completions_mod.Completions
         async_completions_cls = completions_mod.AsyncCompletions
@@ -142,8 +144,30 @@ class OpenAIAdapter(AdapterBase):
         self._patched_cls = completions_cls
         self._patched_async_cls = async_completions_cls
 
-        completions_cls.create = _wrap_create_sync(self._orig_create)
-        async_completions_cls.create = _wrap_create_async(self._orig_acreate)
+        completions_cls.create = _wrap_create_sync(self._orig_create, surface="chat")
+        async_completions_cls.create = _wrap_create_async(self._orig_acreate, surface="chat")
+
+        try:
+            import openai.resources.responses as responses_mod
+        except ImportError:
+            responses_mod = None
+
+        if responses_mod is not None:
+            _emit_register_boundary(RESPONSES_BOUNDARY_ID)
+            responses_cls = responses_mod.Responses
+            async_responses_cls = responses_mod.AsyncResponses
+            self._orig_responses_create = responses_cls.create
+            self._orig_responses_acreate = async_responses_cls.create
+            self._patched_responses_cls = responses_cls
+            self._patched_async_responses_cls = async_responses_cls
+            responses_cls.create = _wrap_create_sync(
+                self._orig_responses_create,
+                surface="responses",
+            )
+            async_responses_cls.create = _wrap_create_async(
+                self._orig_responses_acreate,
+                surface="responses",
+            )
 
         self.installed = True
 
@@ -160,14 +184,25 @@ class OpenAIAdapter(AdapterBase):
             self._patched_cls.create = self._orig_create
         if self._patched_async_cls is not None and self._orig_acreate is not None:
             self._patched_async_cls.create = self._orig_acreate
+        if self._patched_responses_cls is not None and self._orig_responses_create is not None:
+            self._patched_responses_cls.create = self._orig_responses_create
+        if (
+            self._patched_async_responses_cls is not None
+            and self._orig_responses_acreate is not None
+        ):
+            self._patched_async_responses_cls.create = self._orig_responses_acreate
         self._orig_create = None
         self._orig_acreate = None
         self._patched_cls = None
         self._patched_async_cls = None
+        self._orig_responses_create = None
+        self._orig_responses_acreate = None
+        self._patched_responses_cls = None
+        self._patched_async_responses_cls = None
         self.installed = False
 
 
-def _emit_register_boundary() -> None:
+def _emit_register_boundary(boundary_id: str) -> None:
     """RegisterBoundary at install (SPEC_3 §11), never raising into the host."""
     try:
         import tracelens
@@ -176,7 +211,7 @@ def _emit_register_boundary() -> None:
         tracelens._emit_body(
             "register_boundary",
             tlp_pb2.RegisterBoundary(
-                boundary_id=BOUNDARY_ID,
+                boundary_id=boundary_id,
                 determinism=tlp_pb2.NONDETERMINISTIC,
                 effect=tlp_pb2.EXTERNAL,
                 source="static",
@@ -277,10 +312,11 @@ def _emit_model_request(fields: dict[str, Any]) -> str | None:
 
         call_input_value = _value_from_payload(fields["call_input"])
 
+        boundary_id = fields.get("boundary_id", BOUNDARY_ID)
         model_request = tlp_pb2.ModelRequest(
             call=tlp_pb2.BoundaryCall(
-                boundary_id=BOUNDARY_ID,
-                invocation_index=_next_index(),
+                boundary_id=boundary_id,
+                invocation_index=_next_index(boundary_id),
                 input=call_input_value,
             ),
             provider=fields["provider"],
@@ -319,11 +355,11 @@ def _capture_content() -> bool:
     return cfg.capture_content if cfg is not None else True
 
 
-def _next_index() -> int:
+def _next_index(boundary_id: str) -> int:
     from tracelens import context
 
     ctx = context.get_context()
-    return context.next_invocation_index(BOUNDARY_ID, ctx.trace_id, ctx.actor_id)
+    return context.next_invocation_index(boundary_id, ctx.trace_id, ctx.actor_id)
 
 
 def _emit_model_response_from_fields(fields: dict[str, Any]) -> None:
@@ -430,12 +466,18 @@ class _TracedStreamIterator:
     active when `create()` was invoked, for the full lifetime of the call."""
 
     def __init__(
-        self, wrapped: Any, *, request_start_ms: float = 0.0, span_token: Any = None
+        self,
+        wrapped: Any,
+        *,
+        request_start_ms: float = 0.0,
+        span_token: Any = None,
+        surface: str = "chat",
     ) -> None:
-        from tracelens_adapters.openai.mapping import StreamAccumulator
+        from tracelens_adapters.openai.mapping import ResponsesStreamAccumulator, StreamAccumulator
 
         self._wrapped = wrapped
-        self._acc = StreamAccumulator(request_start_ms=request_start_ms)
+        acc_cls = ResponsesStreamAccumulator if surface == "responses" else StreamAccumulator
+        self._acc = acc_cls(request_start_ms=request_start_ms)
         self._finalized = False
         self._span_token = span_token
 
@@ -518,12 +560,18 @@ class _TracedAsyncStreamIterator:
     """Async counterpart to `_TracedStreamIterator`."""
 
     def __init__(
-        self, wrapped: Any, *, request_start_ms: float = 0.0, span_token: Any = None
+        self,
+        wrapped: Any,
+        *,
+        request_start_ms: float = 0.0,
+        span_token: Any = None,
+        surface: str = "chat",
     ) -> None:
-        from tracelens_adapters.openai.mapping import StreamAccumulator
+        from tracelens_adapters.openai.mapping import ResponsesStreamAccumulator, StreamAccumulator
 
         self._wrapped = wrapped
-        self._acc = StreamAccumulator(request_start_ms=request_start_ms)
+        acc_cls = ResponsesStreamAccumulator if surface == "responses" else StreamAccumulator
+        self._acc = acc_cls(request_start_ms=request_start_ms)
         self._finalized = False
         self._span_token = span_token
 
@@ -573,13 +621,13 @@ def _push_span_safe() -> Any:
         return None
 
 
-def _wrap_create_sync(orig_create: Any) -> Any:
+def _wrap_create_sync(orig_create: Any, *, surface: str) -> Any:
     import functools
 
     @functools.wraps(orig_create)
     def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         request_dict = _safe_build_request(args, kwargs)
-        request_fields = _safe_map_request_fields(request_dict)
+        request_fields = _safe_map_request_fields(request_dict, surface=surface)
         stream_requested = bool(kwargs.get("stream", False))
         _safe_emit_offered_tool_boundaries(request_fields)
 
@@ -607,10 +655,19 @@ def _wrap_create_sync(orig_create: Any) -> Any:
             # iterator pops it in `_finalize`/`_finalize_error` once the
             # stream is truly exhausted (NOT here, when we merely return the
             # iterator object).
-            return _TracedStreamIterator(response, request_start_ms=start_ms, span_token=span_token)
+            return _TracedStreamIterator(
+                response,
+                request_start_ms=start_ms,
+                span_token=span_token,
+                surface=surface,
+            )
 
         try:
-            _safe_emit_response(response, ttft_ms=(time.monotonic() * 1000.0) - start_ms)
+            _safe_emit_response(
+                response,
+                ttft_ms=(time.monotonic() * 1000.0) - start_ms,
+                surface=surface,
+            )
         finally:
             _pop_span_safe(span_token)
         return response
@@ -618,13 +675,13 @@ def _wrap_create_sync(orig_create: Any) -> Any:
     return wrapper
 
 
-def _wrap_create_async(orig_create: Any) -> Any:
+def _wrap_create_async(orig_create: Any, *, surface: str) -> Any:
     import functools
 
     @functools.wraps(orig_create)
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         request_dict = _safe_build_request(args, kwargs)
-        request_fields = _safe_map_request_fields(request_dict)
+        request_fields = _safe_map_request_fields(request_dict, surface=surface)
         stream_requested = bool(kwargs.get("stream", False))
         _safe_emit_offered_tool_boundaries(request_fields)
 
@@ -647,11 +704,18 @@ def _wrap_create_async(orig_create: Any) -> Any:
 
         if stream_requested:
             return _TracedAsyncStreamIterator(
-                response, request_start_ms=start_ms, span_token=span_token
+                response,
+                request_start_ms=start_ms,
+                span_token=span_token,
+                surface=surface,
             )
 
         try:
-            _safe_emit_response(response, ttft_ms=(time.monotonic() * 1000.0) - start_ms)
+            _safe_emit_response(
+                response,
+                ttft_ms=(time.monotonic() * 1000.0) - start_ms,
+                surface=surface,
+            )
         finally:
             _pop_span_safe(span_token)
         return response
@@ -667,10 +731,16 @@ def _safe_build_request(args: tuple, kwargs: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
-def _safe_map_request_fields(request_dict: dict[str, Any]) -> dict[str, Any] | None:
+def _safe_map_request_fields(
+    request_dict: dict[str, Any],
+    *,
+    surface: str,
+) -> dict[str, Any] | None:
     try:
         from tracelens_adapters.openai import mapping
 
+        if surface == "responses":
+            return mapping.responses_request_to_model_request_fields(request_dict)
         return mapping.request_to_model_request_fields(request_dict)
     except Exception:  # noqa: BLE001 - never crash the host app (rule 12)
         logger.warning("tracelens openai adapter: request mapping failed", exc_info=True)
@@ -695,12 +765,15 @@ def _safe_emit_offered_tool_boundaries(fields: dict[str, Any] | None) -> None:
         logger.warning("tracelens openai adapter: tool boundary registration failed", exc_info=True)
 
 
-def _safe_emit_response(response: Any, *, ttft_ms: float) -> None:
+def _safe_emit_response(response: Any, *, ttft_ms: float, surface: str) -> None:
     try:
         from tracelens_adapters.openai import mapping
 
         response_dict = _model_dump(response)
-        fields = mapping.response_to_model_response_fields(response_dict)
+        if surface == "responses":
+            fields = mapping.responses_response_to_model_response_fields(response_dict)
+        else:
+            fields = mapping.response_to_model_response_fields(response_dict)
         fields["ttft_ms"] = ttft_ms
         _emit_model_response_from_fields(fields)
     except Exception:  # noqa: BLE001 - never crash the host app (rule 12)

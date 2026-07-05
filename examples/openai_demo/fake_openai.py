@@ -126,6 +126,35 @@ class FakeAsyncCompletions:
         return _chat_completion(content="ok", finish_reason="stop")
 
 
+class FakeResponses:
+    """Stand-in for `openai.resources.responses.Responses`."""
+
+    def create(self, **kwargs):
+        return SimpleNamespace(
+            id="resp-fake-001",
+            model="gpt-4o-2024-08-06",
+            status="completed",
+            output=[
+                {
+                    "type": "message",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": "Responses says hello."}],
+                }
+            ],
+            output_text="Responses says hello.",
+            usage=SimpleNamespace(
+                input_tokens=14,
+                output_tokens=5,
+                input_tokens_details=SimpleNamespace(cached_tokens=3),
+            ),
+        )
+
+
+class FakeAsyncResponses:
+    async def create(self, **kwargs):
+        return FakeResponses().create(**kwargs)
+
+
 def install_fake_openai_module() -> None:
     """Install this fake package tree into `sys.modules` under the `openai`
     name, wired with real parent->child attributes so both
@@ -135,21 +164,27 @@ def install_fake_openai_module() -> None:
     resources_mod = types.ModuleType("openai.resources")
     chat_mod = types.ModuleType("openai.resources.chat")
     completions_mod = types.ModuleType("openai.resources.chat.completions")
+    responses_mod = types.ModuleType("openai.resources.responses")
     completions_mod.Completions = FakeCompletions
     completions_mod.AsyncCompletions = FakeAsyncCompletions
+    responses_mod.Responses = FakeResponses
+    responses_mod.AsyncResponses = FakeAsyncResponses
 
     openai_mod.resources = resources_mod
     resources_mod.chat = chat_mod
+    resources_mod.responses = responses_mod
     chat_mod.completions = completions_mod
 
     sys.modules["openai"] = openai_mod
     sys.modules["openai.resources"] = resources_mod
     sys.modules["openai.resources.chat"] = chat_mod
     sys.modules["openai.resources.chat.completions"] = completions_mod
+    sys.modules["openai.resources.responses"] = responses_mod
 
 
 def uninstall_fake_openai_module() -> None:
     for mod in (
+        "openai.resources.responses",
         "openai.resources.chat.completions",
         "openai.resources.chat",
         "openai.resources",

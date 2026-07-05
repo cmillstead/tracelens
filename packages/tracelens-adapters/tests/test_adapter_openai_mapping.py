@@ -100,6 +100,30 @@ def test_request_to_model_request_fields_stream_flag_true():
     assert fields["stream"] is True
 
 
+def test_responses_request_to_model_request_fields_maps_tools_and_max_output_tokens():
+    request = {
+        "model": "gpt-4o",
+        "input": [{"role": "user", "content": "hi"}],
+        "max_output_tokens": 128,
+        "tools": [
+            {
+                "type": "function",
+                "name": "lookup",
+                "parameters": {"type": "object"},
+            }
+        ],
+        "tool_choice": {"type": "function", "name": "lookup"},
+    }
+    fields = mapping.responses_request_to_model_request_fields(request)
+
+    assert fields["boundary_id"] == "model:openai.responses"
+    assert fields["model_alias"] == "gpt-4o"
+    assert fields["params"]["max_tokens"] == 128
+    assert fields["params"]["tool_choice"] == "tool:lookup"
+    assert fields["tools_offered"][0]["name"] == "lookup"
+    assert fields["call_input"]["input"] == request["input"]
+
+
 # ---------------------------------------------------------------------------
 # response_to_model_response_fields (non-streaming)
 # ---------------------------------------------------------------------------
@@ -206,6 +230,40 @@ def test_response_to_model_response_fields_malformed_tool_call_arguments_falls_b
     }
     fields = mapping.response_to_model_response_fields(response)
     assert fields["tool_calls"][0]["arguments"] == "not-json{"
+
+
+def test_responses_response_to_model_response_fields_maps_output_usage_and_function_calls():
+    response = {
+        "id": "resp_123",
+        "model": "gpt-4o-2024-08-06",
+        "status": "completed",
+        "output": [
+            {
+                "type": "message",
+                "content": [{"type": "output_text", "text": "hello"}],
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": '{"query": "trace"}',
+            },
+        ],
+        "output_text": "hello",
+        "usage": {
+            "input_tokens": 7,
+            "output_tokens": 2,
+            "input_tokens_details": {"cached_tokens": 1},
+        },
+    }
+    fields = mapping.responses_response_to_model_response_fields(response)
+
+    assert fields["status"] == "success"
+    assert fields["finish_reason"] == "completed"
+    assert fields["output_content"]["output_text"] == "hello"
+    assert fields["usage"] == {"tokens_in": 7, "tokens_out": 2, "tokens_cached": 1}
+    assert fields["tool_calls"][0]["tool_call_id"] == "call_1"
+    assert fields["tool_calls"][0]["arguments"] == {"query": "trace"}
 
 
 # ---------------------------------------------------------------------------
