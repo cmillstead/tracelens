@@ -8,6 +8,7 @@ import types
 from types import SimpleNamespace
 
 import tracelens
+from tracelens import context
 from tracelens.client import Client
 from tracelens.config import Config
 from tracelens_core.generated.tlp.v2 import tlp_pb2
@@ -51,7 +52,8 @@ def teardown_function() -> None:
 
 
 class FakeCustomLogger:
-    pass
+    def __init__(self) -> None:
+        self.base_initialized = True
 
 
 def _install_fake_litellm() -> None:
@@ -60,11 +62,13 @@ def _install_fake_litellm() -> None:
     litellm_mod.callbacks = []
 
     def completion(**kwargs):
+        copy_success_kwargs = bool(kwargs.pop("_copy_success_kwargs", False))
         for callback in list(litellm_mod.callbacks):
             callback.log_pre_api_call(kwargs.get("model"), kwargs.get("messages"), kwargs)
         response = _make_response()
+        success_kwargs = dict(kwargs) if copy_success_kwargs else kwargs
         for callback in list(litellm_mod.callbacks):
-            callback.log_success_event(kwargs, response, 1.0, 1.025)
+            callback.log_success_event(success_kwargs, response, 1.0, 1.025)
         return response
 
     litellm_mod.completion = completion
@@ -106,6 +110,7 @@ def test_install_registers_logger_and_static_boundaries():
         adapter.install()
         assert len(litellm.callbacks) == 1
         assert isinstance(litellm.callbacks[0], FakeCustomLogger)
+        assert litellm.callbacks[0].base_initialized is True
 
         tracelens.flush(timeout_s=2.0)
         regs = _find_events(transport.events(), "register_boundary")
@@ -173,6 +178,62 @@ def test_completion_callbacks_emit_router_model_request_and_response():
         assert resp.result.metrics.tokens_cached == 3
     finally:
         adapter.uninstall()
+
+
+def test_completion_without_call_id_still_links_span_when_success_kwargs_are_copied():
+    from tracelens_adapters.litellm import LiteLLMAdapter
+
+    _install_fake_litellm()
+    import litellm
+
+    transport = _init_with_recording()
+    adapter = LiteLLMAdapter()
+    try:
+        adapter.install()
+        litellm.completion(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "hi"}],
+            litellm_params={"custom_llm_provider": "openai"},
+            max_tokens=64,
+            _copy_success_kwargs=True,
+        )
+
+        tracelens.flush(timeout_s=2.0)
+        events = transport.events()
+        req = _find_events(events, "model_request")[0]
+        resp = _find_events(events, "model_response")[0]
+        assert req.span_id == resp.span_id
+        assert context.get_context().current_span_id is None
+    finally:
+        adapter.uninstall()
+
+
+def test_pre_call_mapping_failure_does_not_leak_span(monkeypatch):
+    from tracelens_adapters import litellm as litellm_adapter
+
+    _init_with_recording()
+
+    def fail_mapping(_request):
+        raise RuntimeError("mapping failed")
+
+    monkeypatch.setattr(
+        litellm_adapter.mapping,
+        "request_to_model_request_fields",
+        fail_mapping,
+    )
+    handler = litellm_adapter.TraceLensLiteLLMLogger()
+    handler.log_pre_api_call("gpt-4o", [], {"model": "gpt-4o", "messages": []})
+
+    assert context.get_context().current_span_id is None
+
+
+def test_deep_dump_handles_cycles():
+    from tracelens_adapters.litellm import _deep_dump
+
+    obj = SimpleNamespace()
+    obj.self = obj
+
+    assert _deep_dump(obj) == {"self": "<cycle>"}
 
 
 def test_missing_provider_package_warns_and_noops():

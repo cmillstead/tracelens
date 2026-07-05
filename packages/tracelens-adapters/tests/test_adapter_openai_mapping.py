@@ -266,6 +266,21 @@ def test_responses_response_to_model_response_fields_maps_output_usage_and_funct
     assert fields["tool_calls"][0]["arguments"] == {"query": "trace"}
 
 
+def test_responses_response_to_model_response_fields_marks_incomplete_as_error():
+    fields = mapping.responses_response_to_model_response_fields(
+        {
+            "id": "resp_incomplete",
+            "model": "gpt-4o-2024-08-06",
+            "status": "incomplete",
+            "output": [],
+            "usage": {"input_tokens": 7, "output_tokens": 0},
+        }
+    )
+
+    assert fields["status"] == "error"
+    assert fields["finish_reason"] == "incomplete"
+
+
 # ---------------------------------------------------------------------------
 # error_to_model_response_fields
 # ---------------------------------------------------------------------------
@@ -427,6 +442,53 @@ def test_stream_accumulator_captures_usage_from_final_chunk():
     acc.add_chunk(chunk_with_usage, now_ms=1.0)
     fields = acc.finalize()
     assert fields["usage"] == {"tokens_in": 12, "tokens_out": 6, "tokens_cached": 4}
+
+
+def test_responses_stream_accumulator_reconciles_function_call_delta_and_done_keys():
+    acc = mapping.ResponsesStreamAccumulator()
+    acc.add_chunk(
+        {
+            "type": "response.function_call_arguments.delta",
+            "output_index": 2,
+            "call_id": "call_1",
+            "name": "lookup",
+            "delta": '{"query":',
+        },
+        now_ms=0.0,
+    )
+    acc.add_chunk(
+        {
+            "type": "response.function_call_arguments.delta",
+            "output_index": 2,
+            "call_id": "call_1",
+            "delta": '"trace"}',
+        },
+        now_ms=1.0,
+    )
+    acc.add_chunk(
+        {
+            "type": "response.output_item.done",
+            "output_index": 2,
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": '{"query":"trace"}',
+            },
+        },
+        now_ms=2.0,
+    )
+
+    fields = acc.finalize()
+
+    assert len(fields["tool_calls"]) == 1
+    assert fields["tool_calls"][0]["tool_call_id"] == "call_1"
+    assert fields["tool_calls"][0]["arguments"] == {"query": "trace"}
+    function_outputs = [
+        item for item in fields["output_content"]["output"] if item["type"] == "function_call"
+    ]
+    assert len(function_outputs) == 1
 
 
 def test_stream_accumulator_ttft_is_first_chunk_timestamp():

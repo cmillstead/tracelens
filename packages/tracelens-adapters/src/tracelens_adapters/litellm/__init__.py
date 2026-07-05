@@ -13,6 +13,8 @@ LiteLLM warns/no-ops and never raises into the host app.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import threading
 from typing import Any
@@ -46,13 +48,26 @@ def _model_dump(obj: Any) -> dict[str, Any]:
     return {}
 
 
-def _deep_dump(value: Any) -> Any:
+def _deep_dump(value: Any, _seen: set[int] | None = None) -> Any:
+    seen = _seen if _seen is not None else set()
     if isinstance(value, dict):
-        return {k: _deep_dump(v) for k, v in value.items()}
+        obj_id = id(value)
+        if obj_id in seen:
+            return "<cycle>"
+        seen.add(obj_id)
+        return {k: _deep_dump(v, seen) for k, v in value.items()}
     if isinstance(value, list | tuple):
-        return [_deep_dump(v) for v in value]
+        obj_id = id(value)
+        if obj_id in seen:
+            return "<cycle>"
+        seen.add(obj_id)
+        return [_deep_dump(v, seen) for v in value]
     if hasattr(value, "__dict__") and not isinstance(value, str | bytes | int | float | bool):
-        return _deep_dump(vars(value))
+        obj_id = id(value)
+        if obj_id in seen:
+            return "<cycle>"
+        seen.add(obj_id)
+        return _deep_dump(vars(value), seen)
     return value
 
 
@@ -65,6 +80,13 @@ class TraceLensLiteLLMLogger:
     """
 
     def __init__(self) -> None:
+        try:
+            super().__init__()
+        except TypeError:
+            logger.debug(
+                "tracelens litellm adapter: callback base __init__ skipped",
+                exc_info=True,
+            )
         self._active: dict[str, dict[str, Any]] = {}
         self._lock = threading.Lock()
 
@@ -83,8 +105,8 @@ class TraceLensLiteLLMLogger:
             if router_fields is not None:
                 _emit_router(router_fields)
 
-            span_state = _push_model_span()
             fields = mapping.request_to_model_request_fields(request)
+            span_state = _push_model_span()
             try:
                 _emit_model_request(fields)
             except Exception:
@@ -105,6 +127,7 @@ class TraceLensLiteLLMLogger:
         *_args: Any,
         **event_kwargs: Any,
     ) -> None:
+        state: dict[str, Any] | None = None
         try:
             request = _request_from_success_kwargs(kwargs, event_kwargs)
             call_key = _call_key(request, event_kwargs)
@@ -118,7 +141,7 @@ class TraceLensLiteLLMLogger:
         except Exception:  # noqa: BLE001 - callback must never crash host app
             logger.warning("tracelens litellm adapter: success capture failed", exc_info=True)
         finally:
-            if "state" in locals() and state:
+            if state:
                 _pop_model_span(state.get("span"))
 
     def log_failure_event(
@@ -130,6 +153,7 @@ class TraceLensLiteLLMLogger:
         *_args: Any,
         **event_kwargs: Any,
     ) -> None:
+        state: dict[str, Any] | None = None
         try:
             request = _request_from_success_kwargs(kwargs, event_kwargs)
             call_key = _call_key(request, event_kwargs)
@@ -144,7 +168,7 @@ class TraceLensLiteLLMLogger:
         except Exception:  # noqa: BLE001 - callback must never crash host app
             logger.warning("tracelens litellm adapter: failure capture failed", exc_info=True)
         finally:
-            if "state" in locals() and state:
+            if state:
                 _pop_model_span(state.get("span"))
 
     async def async_log_success_event(self, *args: Any, **kwargs: Any) -> None:
@@ -260,8 +284,29 @@ def _call_key(request: dict[str, Any], event_kwargs: dict[str, Any]) -> str:
     for source in (request, event_kwargs):
         for key in ("litellm_call_id", "call_id", "id"):
             if source.get(key):
-                return str(source[key])
-    return str(id(request))
+                return f"id:{source[key]}"
+
+    # LiteLLM normally provides a call id. The fingerprint fallback preserves
+    # span linkage for the fake and for simple sync callbacks with copied
+    # kwargs; truly concurrent identical calls without ids can still collide.
+    material = {
+        "thread": threading.get_ident(),
+        "model": request.get("model"),
+        "messages": request.get("messages"),
+        "litellm_params": request.get("litellm_params"),
+        "max_tokens": request.get("max_tokens"),
+        "temperature": request.get("temperature"),
+    }
+    try:
+        encoded = json.dumps(
+            _deep_dump(material),
+            sort_keys=True,
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+    except Exception:  # noqa: BLE001
+        return f"thread:{threading.get_ident()}"
+    return "fingerprint:" + hashlib.sha256(encoded).hexdigest()
 
 
 def _push_model_span() -> dict[str, Any]:

@@ -33,24 +33,37 @@ def router_decision_fields(
     state: Any = None,
     chosen: str,
     alternatives: list[Any] | tuple[Any, ...] | None = None,
+    scores: dict[str, float] | None = None,
     reason: str = "",
 ) -> dict[str, Any]:
+    score_by_option = scores or {}
     normalized_alternatives = []
     for alternative in alternatives or []:
         option = _option_name(alternative)
         if option:
-            normalized_alternatives.append({"option": option, "score": 0.0})
+            normalized_alternatives.append(
+                {
+                    "option": option,
+                    "score": float(score_by_option.get(option, 0.0)),
+                }
+            )
     if chosen and all(item["option"] != chosen for item in normalized_alternatives):
-        normalized_alternatives.insert(0, {"option": chosen, "score": 1.0})
-    elif normalized_alternatives:
-        normalized_alternatives[0]["score"] = 1.0
+        normalized_alternatives.insert(
+            0,
+            {"option": chosen, "score": float(score_by_option.get(chosen, 1.0))},
+        )
+    elif chosen and chosen not in score_by_option:
+        for item in normalized_alternatives:
+            if item["option"] == chosen:
+                item["score"] = 1.0
+                break
 
     return {
         "boundary_id": f"router:{router_name(name)}",
         "router_name": router_name(name),
         "strategy": "rule",
         "chosen": chosen,
-        "chosen_score": 1.0,
+        "chosen_score": float(score_by_option.get(chosen, 1.0 if chosen else 0.0)),
         "alternatives": normalized_alternatives,
         "threshold": 0.0,
         "reason": reason,

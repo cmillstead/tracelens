@@ -50,7 +50,8 @@ def teardown_function() -> None:
 
 
 class FakeBaseCallbackHandler:
-    pass
+    def __init__(self) -> None:
+        self.base_initialized = True
 
 
 def _install_fake_langgraph() -> None:
@@ -80,6 +81,7 @@ def test_install_registers_handler_and_static_boundaries():
         adapter.install()
         assert len(langgraph.callbacks) == 1
         assert isinstance(langgraph.callbacks[0], FakeBaseCallbackHandler)
+        assert langgraph.callbacks[0].base_initialized is True
 
         tracelens.flush(timeout_s=2.0)
         regs = _find_events(transport.events(), "register_boundary")
@@ -91,6 +93,20 @@ def test_install_registers_handler_and_static_boundaries():
         assert regs[1].register_boundary.effect == tlp_pb2.WRITE
     finally:
         adapter.uninstall()
+
+
+def test_router_scores_chosen_alternative_when_chosen_is_not_first():
+    from tracelens_adapters.langgraph import mapping
+
+    fields = mapping.router_decision_fields(
+        state={"route": "respond"},
+        chosen="respond",
+        alternatives=["escalate", "respond"],
+    )
+
+    assert [a["option"] for a in fields["alternatives"]] == ["escalate", "respond"]
+    assert [a["score"] for a in fields["alternatives"]] == [0.0, 1.0]
+    assert fields["chosen_score"] == 1.0
 
 
 def test_wrap_node_emits_step_start_and_end():

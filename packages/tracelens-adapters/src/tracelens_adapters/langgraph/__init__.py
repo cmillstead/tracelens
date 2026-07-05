@@ -33,6 +33,15 @@ STATE_BOUNDARY_ID = "state:langgraph.checkpointer"
 class TraceLensLangGraphHandler:
     """Duck-typed LangGraph/LangChain callback handler for the S1.6 slice."""
 
+    def __init__(self) -> None:
+        try:
+            super().__init__()
+        except TypeError:
+            logger.debug(
+                "tracelens langgraph adapter: callback base __init__ skipped",
+                exc_info=True,
+            )
+
     def wrap_node(self, name: str, fn: _F) -> _F:
         return wrap_node(name, fn)
 
@@ -43,6 +52,7 @@ class TraceLensLangGraphHandler:
         state: Any = None,
         chosen: str,
         alternatives: list[Any] | tuple[Any, ...] | None = None,
+        scores: dict[str, float] | None = None,
         reason: str = "",
         **_kwargs: Any,
     ) -> None:
@@ -51,6 +61,7 @@ class TraceLensLangGraphHandler:
             state=state,
             chosen=chosen,
             alternatives=alternatives,
+            scores=scores,
             reason=reason,
         )
 
@@ -166,6 +177,7 @@ def record_conditional_edge(
     state: Any = None,
     chosen: str,
     alternatives: list[Any] | tuple[Any, ...] | None = None,
+    scores: dict[str, float] | None = None,
     reason: str = "",
 ) -> None:
     try:
@@ -174,6 +186,7 @@ def record_conditional_edge(
             state=state,
             chosen=chosen,
             alternatives=alternatives,
+            scores=scores,
             reason=reason,
         )
         _emit_router(fields)

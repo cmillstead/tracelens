@@ -364,8 +364,14 @@ def responses_response_to_model_response_fields(response: dict[str, Any]) -> dic
         "model_snapshot": model_snapshot,
         "snapshot_unavailable_reason": "" if model_snapshot else "provider_omitted_model_field",
         "provider_response_id": response.get("id", "") or "",
-        "status": "success" if finish_reason not in ("failed", "cancelled") else "error",
+        "status": _responses_status(finish_reason),
     }
+
+
+def _responses_status(status: str) -> str:
+    if status in ("", "completed"):
+        return "success"
+    return "error"
 
 
 def _responses_tool_calls(output: list[Any]) -> list[dict[str, Any]]:
@@ -672,7 +678,7 @@ class ResponsesStreamAccumulator:
             self._text_parts.append(delta)
             emitted.append(self._chunk("text", delta, now_ms))
         elif event_type == "response.function_call_arguments.delta":
-            key = str(event.get("item_id") or event.get("output_index") or 0)
+            key = self._delta_function_call_key(event)
             buf = self._function_calls.setdefault(
                 key,
                 {
@@ -680,6 +686,7 @@ class ResponsesStreamAccumulator:
                     "call_id": event.get("call_id", "") or "",
                     "name": event.get("name", "") or "",
                     "arguments": "",
+                    "output_index": event.get("output_index"),
                 },
             )
             if event.get("call_id"):
@@ -698,12 +705,52 @@ class ResponsesStreamAccumulator:
         elif event_type == "response.output_item.done":
             item = event.get("item") or {}
             if isinstance(item, dict) and item.get("type") == "function_call":
-                key = str(item.get("id") or item.get("call_id") or len(self._function_calls))
-                self._function_calls[key] = dict(item)
+                key = self._done_function_call_key(item, event)
+                existing = self._function_calls.get(key, {})
+                merged = dict(existing)
+                for item_key, item_value in item.items():
+                    if item_value not in (None, ""):
+                        merged[item_key] = item_value
+                if event.get("output_index") is not None:
+                    merged["output_index"] = event["output_index"]
+                self._function_calls[key] = merged
         elif event_type in ("response.completed", "response.failed", "response.cancelled"):
             self._status = event_type.split(".")[-1]
 
         return emitted
+
+    def _delta_function_call_key(self, event: dict[str, Any]) -> str:
+        if event.get("item_id"):
+            return str(event["item_id"])
+        if event.get("call_id"):
+            return str(event["call_id"])
+        output_index = event.get("output_index")
+        return f"index:{output_index if output_index is not None else 0}"
+
+    def _done_function_call_key(self, item: dict[str, Any], event: dict[str, Any]) -> str:
+        output_index = event.get("output_index")
+        candidates = [
+            item.get("id"),
+            item.get("call_id"),
+            event.get("item_id"),
+            f"index:{output_index}" if output_index is not None else None,
+        ]
+        for candidate in candidates:
+            if candidate is not None and str(candidate) in self._function_calls:
+                return str(candidate)
+
+        call_id = item.get("call_id")
+        if call_id:
+            for key, existing in self._function_calls.items():
+                if existing.get("call_id") == call_id:
+                    return key
+
+        if output_index is not None:
+            for key, existing in self._function_calls.items():
+                if existing.get("output_index") == output_index:
+                    return key
+
+        return str(item.get("id") or item.get("call_id") or f"index:{len(self._function_calls)}")
 
     def _merge_response(self, response: dict[str, Any]) -> None:
         if response.get("id"):

@@ -14,6 +14,18 @@ from typing import Any
 
 BOUNDARY_ID = "model:litellm.completion"
 ROUTER_BOUNDARY_ID = "router:litellm.fallbacks"
+_REDACTED = "<redacted>"
+_SECRET_KEYS = {
+    "api_key",
+    "apikey",
+    "authorization",
+    "auth",
+    "headers",
+    "extra_headers",
+    "secret",
+    "password",
+    "credential",
+}
 
 CLIENT_DEFAULTS: dict[str, Any] = {
     "temperature": 1.0,
@@ -34,7 +46,7 @@ def resolve_request_params(request: dict[str, Any]) -> dict[str, Any]:
 
 
 def request_to_model_request_fields(request: dict[str, Any]) -> dict[str, Any]:
-    resolved = resolve_request_params(request)
+    resolved = _sanitize_secrets(resolve_request_params(request))
     litellm_params = _dictish(resolved.get("litellm_params"))
     provider = _provider_from(resolved, litellm_params)
 
@@ -138,7 +150,7 @@ def error_to_model_response_fields(error: BaseException | dict[str, Any]) -> dic
 
 
 def router_decision_fields(request: dict[str, Any]) -> dict[str, Any] | None:
-    resolved = resolve_request_params(request)
+    resolved = _sanitize_secrets(resolve_request_params(request))
     litellm_params = _dictish(resolved.get("litellm_params"))
     fallbacks = _fallbacks(resolved, litellm_params)
     retry_index = _intish(litellm_params.get("retry_index", resolved.get("retry_index", 0)))
@@ -241,10 +253,44 @@ def _provider_flags(resolved: dict[str, Any]) -> dict[str, str]:
     }
     flags: dict[str, str] = {}
     for key, value in resolved.items():
-        if key in known or value is None:
+        if key in known or value is None or _is_secret_key(key):
             continue
-        flags[key] = value if isinstance(value, str) else json.dumps(_deep_dump(value), default=str)
+        flags[key] = (
+            value
+            if isinstance(value, str)
+            else json.dumps(
+                _deep_dump(value),
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            )
+        )
     return flags
+
+
+def _sanitize_secrets(value: Any) -> Any:
+    if isinstance(value, dict):
+        sanitized = {}
+        for key, nested in value.items():
+            if _is_secret_key(str(key)):
+                sanitized[key] = _REDACTED
+            else:
+                sanitized[key] = _sanitize_secrets(nested)
+        return sanitized
+    if isinstance(value, list | tuple):
+        return [_sanitize_secrets(item) for item in value]
+    return value
+
+
+def _is_secret_key(key: str) -> bool:
+    normalized = key.lower().replace("-", "_")
+    return (
+        normalized in _SECRET_KEYS
+        or "api_key" in normalized
+        or normalized.endswith("_token")
+        or normalized.endswith("_secret")
+        or normalized.endswith("_password")
+    )
 
 
 def _tool_calls(raw_calls: list[Any]) -> list[dict[str, Any]]:

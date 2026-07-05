@@ -32,6 +32,26 @@ def test_request_mapping_uses_provider_from_litellm_params_and_tools():
     assert fields["tools_offered"][0]["name"] == "lookup"
 
 
+def test_request_mapping_redacts_secret_shaped_kwargs_and_omits_them_from_provider_flags():
+    fields = mapping.request_to_model_request_fields(
+        {
+            "model": "gpt-4o",
+            "messages": [],
+            "api_key": "sk-secret",
+            "litellm_params": {
+                "custom_llm_provider": "openai",
+                "headers": {"authorization": "Bearer secret"},
+            },
+            "metadata": {"b": 2, "a": 1},
+        }
+    )
+
+    assert fields["call_input"]["api_key"] == "<redacted>"
+    assert fields["call_input"]["litellm_params"]["headers"] == "<redacted>"
+    assert "api_key" not in fields["params"]["provider_flags"]
+    assert fields["params"]["provider_flags"]["metadata"] == '{"a":1,"b":2}'
+
+
 def test_response_mapping_reads_openai_compatible_usage_and_tool_calls():
     fields = mapping.response_to_model_response_fields(
         {
