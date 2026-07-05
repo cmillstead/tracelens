@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S2.4 — bounded DiffReport API shape (UI deferred)
+**Active:** S2.5 — Experiments lens UI mirror of server replay gates
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -15,7 +15,9 @@ index, checkpoint/blob closure checks, local bundle storage/API/CLI, and trace-o
 replay through normal ingest/finalization with score gates and fake/local model
 new-sample execution. S2.3 harnessed sandbox verification: signed non-expiring
 golden `.esb` fixtures, sidecar entrypoints, isolated subprocess execution, and an
-unskipped `make verify-gate`.
+unskipped `make verify-gate`. S2.4 bounded DiffReport API: trace/replay diff
+endpoint, source-span replay alignment, digest/ref payload previews, and API-shape
+tests; full Diff UI remains deferred.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -101,9 +103,20 @@ S2.3 items (reading list: SPEC_5 §16.3/§16.5 + SPEC_7 §27):
 - [x] `examples/golden/verify.json` sidecar holds golden entrypoint metadata; no proto
       field was added for developer entrypoints
 
-S2.4+ deferred:
+S2.4 items (reading list: SPEC_5 §17 + SPEC_6 §21.8):
+- [x] `POST /api/v2/projects/{project}/diff` returns a bounded DiffReport envelope
+- [x] Replay pairs align by `replay.source_span`; arbitrary pairs use ordered LCS over
+      span keys as the conservative v1 path
+- [x] Value changes carry digests plus `event_ref` / `blob_ref`; inline previews are
+      capped so full payloads stay behind existing hostile-content-safe fetch routes
+- [x] Summary deltas include cost, duration, tokens, status, score, model changes, and
+      matched/added/removed/changed span counts
+- [x] API-shape tests cover payload caps, blob refs, replay alignment, request validation,
+      and project scoping
+
+S2.5+ deferred:
 - Real hosted-provider replay clients beyond the fake/local provider interface
 - Diff UI, divergence report UX, and replay-session operational polish
 
-Next: S2.4 bounded DiffReport API responses with digest/ref payload caps and API-shape tests;
+Next: S2.5 Experiments lens UI controls that mirror server-side score-band enforcement;
 S1.7 polish backlog still tracked above.
