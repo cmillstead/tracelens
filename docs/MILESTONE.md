@@ -32,11 +32,11 @@ Groundwork already committed for S1.5+ (do not reinvent; extend):
 
 S1.5 items (reading list: SPEC_6 §21 + SPEC_4 §14; see docs/spec/MASTER_SPEC.md):
 - [x] Vite + React 18 + TS scaffold under ui/, built bundle served by FastAPI at /
-- [ ] Design tokens + dark/light themes per SPEC_6 §21.1
-- [ ] Trace list (virtualized, filters, aggregate strip placeholder, ScoreRing)
-- [ ] Trace detail: canvas waterfall timeline, SpanTree, Inspector tabs (Overview/Input/
-      Output/Raw/Provenance), payload renderers (chat messages, doc lists)
-- [ ] Live view over WS; onboarding empty state with live first-event flip
+- [x] Design tokens + dark/light themes per SPEC_6 §21.1
+- [x] Trace list (virtualized, filters, aggregate strip placeholder, ScoreRing)
+- [x] Trace detail: canvas waterfall timeline, SpanTree, Inspector tabs (Overview/Input/
+  Output/Raw/Provenance), payload renderers (chat messages, doc lists)
+- [x] Live view over WS; onboarding empty state with live first-event flip
 - [ ] Playwright e2e on demo data; `tracelens ui` opens browser to working UI
 
 Exit criteria: golden-demo trace fully inspectable in browser at 60fps; onboarding

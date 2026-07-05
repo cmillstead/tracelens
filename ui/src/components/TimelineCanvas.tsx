@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { cull, hitTest, ROW_HEIGHT, TimeScale } from "../lib/view.ts";
 import type { TraceModel } from "../lib/trace-model.ts";
+import type { ResolvedTheme } from "../lib/ui-store.ts";
 
 interface TimelineCanvasProps {
   model: TraceModel;
   selectedSpanId: string | null;
+  theme: ResolvedTheme;
   onSelectSpan: (spanId: string) => void;
 }
 
@@ -20,7 +22,11 @@ function tokenColor(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-export function TimelineCanvas({ model, selectedSpanId, onSelectSpan }: TimelineCanvasProps) {
+function tokenColorOr(name: string, fallbackName: string): string {
+  return tokenColor(name) || tokenColor(fallbackName);
+}
+
+export function TimelineCanvas({ model, selectedSpanId, theme, onSelectSpan }: TimelineCanvasProps) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [width, setWidth] = useState(900);
@@ -43,13 +49,6 @@ export function TimelineCanvas({ model, selectedSpanId, onSelectSpan }: Timeline
     setScale(TimeScale.fit(model, width));
   }, [model, width]);
 
-  const colors = useMemo(() => new Map(model.rows.map((span) => [span.cls, spanColor(span.cls)])), [model]);
-  const bgColor = useMemo(() => tokenColor("--bg-raised") || "#18181b", []);
-  const textColor = useMemo(() => tokenColor("--text") || "#e4e4e7", []);
-  const failureColor = useMemo(() => tokenColor("--failure") || "#f43f5e", []);
-  const accentColor = useMemo(() => tokenColor("--accent") || "#6366f1", []);
-  const fontFamily = useMemo(() => tokenColor("--font-mono") || "ui-monospace, monospace", []);
-
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -61,6 +60,14 @@ export function TimelineCanvas({ model, selectedSpanId, onSelectSpan }: Timeline
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
+    const colors = new Map(model.rows.map((span) => [span.cls, spanColor(span.cls)]));
+    const bgColor = tokenColorOr("--bg-raised", "--bg");
+    const textColor = tokenColorOr("--text", "--text-dim");
+    const failureColor = tokenColorOr("--failure", "--span-error");
+    const accentColor = tokenColorOr("--accent", "--span-model");
+    const stepColor = tokenColorOr("--span-step", "--text-dim");
+    const stateColor = tokenColorOr("--span-state", "--text-dim");
+    const fontFamily = tokenColor("--font-mono") || "ui-monospace, monospace";
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, VIEW_HEIGHT);
     ctx.fillStyle = bgColor;
@@ -77,7 +84,7 @@ export function TimelineCanvas({ model, selectedSpanId, onSelectSpan }: Timeline
       const x0 = Math.max(-10, scale.toPx(span.t0));
       const x1 = Math.min(width + 10, Math.max(scale.toPx(end), x0 + 2));
       const barHeight = 12;
-      ctx.fillStyle = colors.get(span.cls) ?? "#71717a";
+      ctx.fillStyle = colors.get(span.cls) ?? stepColor;
       ctx.globalAlpha = span.t1 === null ? 0.45 : 0.86;
       ctx.fillRect(x0, y, x1 - x0, barHeight);
       ctx.globalAlpha = 1;
@@ -100,22 +107,17 @@ export function TimelineCanvas({ model, selectedSpanId, onSelectSpan }: Timeline
         ctx.save();
         ctx.translate(mx, y + barHeight / 2);
         ctx.rotate(Math.PI / 4);
-        ctx.fillStyle = colors.get(marker.cls) ?? "#64748b";
+        ctx.fillStyle = colors.get(marker.cls) ?? stateColor;
         ctx.fillRect(-4, -4, 8, 8);
         ctx.restore();
       }
     }
   }, [
-    accentColor,
-    bgColor,
-    colors,
-    failureColor,
-    fontFamily,
     model,
     scale,
     scrollTop,
     selectedSpanId,
-    textColor,
+    theme,
     width,
   ]);
 

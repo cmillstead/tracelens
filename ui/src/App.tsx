@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import { Inspector } from "./components/Inspector.tsx";
 import { ScoreRing } from "./components/ScoreRing.tsx";
@@ -8,8 +8,15 @@ import { TraceList } from "./components/TraceList.tsx";
 import { getScore, getTrace, listTraces, liveUrl } from "./lib/api.ts";
 import type { TlpEvent, TraceSummary } from "./lib/api-types.ts";
 import { buildTraceModel, normalizeTlpEvent } from "./lib/trace-model.ts";
+import { filterTraceSummaries, summarizeTraceSummaries } from "./lib/trace-list.ts";
+import { resolveThemeMode, useUiPrefs, type ThemeMode } from "./lib/ui-store.ts";
 
 const DEFAULT_PROJECT = "proj-1";
+const THEME_OPTIONS = [
+  { label: "Auto", value: "auto" },
+  { label: "Dark", value: "dark" },
+  { label: "Light", value: "light" },
+] satisfies { label: string; value: ThemeMode }[];
 
 interface RouteState {
   project: string;
@@ -50,6 +57,25 @@ function useRouteState() {
     setRoute(parseRoute());
   }, []);
   return { route, navigate };
+}
+
+function usePrefersLight(): boolean {
+  const [prefersLight, setPrefersLight] = useState(() =>
+    typeof window === "undefined" || typeof window.matchMedia !== "function"
+      ? false
+      : window.matchMedia("(prefers-color-scheme: light)").matches,
+  );
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = (event: MediaQueryListEvent) => setPrefersLight(event.matches);
+    media.addEventListener("change", onChange);
+    setPrefersLight(media.matches);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  return prefersLight;
 }
 
 function useLive(project: string, onFirstTrace: (traceId: string | null) => void) {
@@ -159,6 +185,16 @@ function LivePanel({ frames, connected }: { frames: unknown[]; connected: boolea
 
 export function App() {
   const { route, navigate } = useRouteState();
+  const theme = useUiPrefs((state) => state.theme);
+  const setTheme = useUiPrefs((state) => state.setTheme);
+  const prefersLight = usePrefersLight();
+  const resolvedTheme = resolveThemeMode(theme, prefersLight);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
+    document.documentElement.style.colorScheme = resolvedTheme;
+  }, [resolvedTheme]);
+
   const onFirstTrace = useCallback((traceId: string | null) => {
     if (traceId && !parseRoute().traceId) navigate({ lens: "traces", traceId });
   }, [navigate]);
@@ -170,7 +206,10 @@ export function App() {
   });
 
   const traces = tracesQuery.data?.data ?? [];
-  const selectedTraceId = route.traceId ?? traces[0]?.trace_id ?? null;
+  const [traceFilter, setTraceFilter] = useState("");
+  const visibleTraces = useMemo(() => filterTraceSummaries(traces, traceFilter), [traceFilter, traces]);
+  const traceStats = useMemo(() => summarizeTraceSummaries(visibleTraces), [visibleTraces]);
+  const selectedTraceId = route.traceId ?? visibleTraces[0]?.trace_id ?? (traceFilter.trim() ? null : traces[0]?.trace_id ?? null);
   const detailQuery = useQuery({
     queryKey: ["trace", route.project, selectedTraceId],
     queryFn: ({ signal }) => getTrace(route.project, selectedTraceId!, signal),
@@ -225,10 +264,28 @@ export function App() {
         >
           Live
         </button>
+        <div className="rail__spacer" />
+        <div className="theme-toggle" role="group" aria-label="Theme">
+          {THEME_OPTIONS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={theme === option.value}
+              className={theme === option.value ? "active" : ""}
+              onClick={() => setTheme(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
       </aside>
       <TraceList
-        traces={traces}
+        traces={visibleTraces}
+        totalTraceCount={traces.length}
+        filter={traceFilter}
+        stats={traceStats}
         selectedTraceId={selectedTraceId}
+        onFilterChange={setTraceFilter}
         onSelect={(traceId) => navigate({ lens: "traces", traceId, spanId: null })}
       />
       <main className="workspace">
@@ -267,6 +324,7 @@ export function App() {
               <TimelineCanvas
                 model={model}
                 selectedSpanId={selectedSpan?.spanId ?? null}
+                theme={resolvedTheme}
                 onSelectSpan={(spanId) => navigate({ spanId })}
               />
             )}

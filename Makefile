@@ -1,4 +1,4 @@
-.PHONY: check lint test codegen codegen-check verify-gate ui ui-build ui-core-test ui-dev
+.PHONY: check lint test codegen codegen-check verify-gate ui ui-build ui-build-check ui-core-test ui-check ui-dev
 check: lint codegen-check test
 lint:
 	uv run ruff check packages scripts
@@ -23,8 +23,15 @@ ui: ui-build
 ui-build:
 	npm --prefix ui run build
 
+ui-build-check:
+	npm --prefix ui run build
+	git diff --exit-code -- packages/tracelens-server/src/tracelens_server/static
+
 ui-core-test:
 	npm --prefix ui test
+
+# UI changes should run this explicit gate; `check` stays the core Python/proto gate.
+ui-check: ui-build-check ui-core-test
 
 ui-dev:
 	npm --prefix ui run dev
