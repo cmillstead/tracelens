@@ -43,6 +43,7 @@ def test_ui_command_is_registered():
     assert result.exit_code == 0
     assert "ui" in result.stdout
     assert "doctor" in result.stdout
+    assert "sandbox" in result.stdout
 
 
 def test_ui_default_schedules_browser_open(monkeypatch, tmp_path):
@@ -65,3 +66,16 @@ def test_ui_no_open_suppresses_browser_open(monkeypatch, tmp_path):
 
     assert result.exit_code == 0
     assert opened == []
+
+
+def test_sandbox_commands_are_honest_s2_3_stubs(tmp_path):
+    bundle = tmp_path / "trace.esb"
+    bundle.write_bytes(b"not a real bundle")
+
+    run = runner.invoke(app, ["sandbox", "run", str(bundle), "--entrypoint", "app:main"])
+    verify = runner.invoke(app, ["sandbox", "verify", str(bundle), "--entrypoint", "app:main"])
+
+    assert run.exit_code == 2
+    assert verify.exit_code == 2
+    assert "S2.3" in run.stdout
+    assert "S2.3" in verify.stdout

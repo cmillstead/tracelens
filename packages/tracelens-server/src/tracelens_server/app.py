@@ -33,6 +33,7 @@ from tracelens_server.ws.router import router as ws_router
 
 DEFAULT_DB_PATH = str(Path.home() / ".tracelens" / "tracelens.db")
 DEFAULT_BLOB_ROOT = str(Path.home() / ".tracelens" / "blobs")
+DEFAULT_BUNDLE_ROOT = str(Path.home() / ".tracelens" / "bundles")
 DEFAULT_SPOOL_DIR = str(Path.home() / ".tracelens" / "spool")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -41,6 +42,7 @@ def create_app(
     db_path: str,
     blob_root: str,
     *,
+    bundle_root: str = DEFAULT_BUNDLE_ROOT,
     spool_dir: str | None = None,
     idle_timeout_s: float = DEFAULT_IDLE_TIMEOUT_S,
     sweep_interval_s: float | None = None,
@@ -53,6 +55,7 @@ def create_app(
         store = SQLiteTraceStore(conn)
         app.state.store = store
         app.state.blob_store = FileBlobStore(blob_root)
+        app.state.bundle_root = bundle_root
         pubsub = PubSubHub()
         app.state.pubsub = pubsub
 
@@ -94,11 +97,13 @@ def create_app(
 def build_default_app() -> FastAPI:
     db_path = os.environ.get("TRACELENS_DB", DEFAULT_DB_PATH)
     blob_root = os.environ.get("TRACELENS_BLOBS", DEFAULT_BLOB_ROOT)
+    bundle_root = os.environ.get("TRACELENS_BUNDLES", DEFAULT_BUNDLE_ROOT)
     spool_dir = os.environ.get("TRACELENS_SPOOL_DIR", DEFAULT_SPOOL_DIR)
     idle_timeout_s = float(os.environ.get("TRACELENS_IDLE_TIMEOUT_S", DEFAULT_IDLE_TIMEOUT_S))
     return create_app(
         db_path=db_path,
         blob_root=blob_root,
+        bundle_root=bundle_root,
         spool_dir=spool_dir,
         idle_timeout_s=idle_timeout_s,
     )

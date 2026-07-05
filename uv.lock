@@ -714,15 +714,19 @@ name = "tracelens-cli"
 version = "0.1.0"
 source = { editable = "packages/tracelens-cli" }
 dependencies = [
+    { name = "httpx" },
     { name = "rich" },
     { name = "tracelens-sdk" },
+    { name = "tracelens-server" },
     { name = "typer" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.27" },
     { name = "rich", specifier = ">=13.7" },
     { name = "tracelens-sdk", editable = "packages/tracelens-sdk" },
+    { name = "tracelens-server", editable = "packages/tracelens-server" },
     { name = "typer", specifier = ">=0.12" },
 ]
 
@@ -788,6 +792,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "lark" },
     { name = "tracelens-core" },
+    { name = "tracelens-sandbox" },
     { name = "uvicorn" },
     { name = "websockets" },
 ]
@@ -798,6 +803,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.111" },
     { name = "lark", specifier = ">=1.1" },
     { name = "tracelens-core", editable = "packages/tracelens-core" },
+    { name = "tracelens-sandbox", editable = "packages/tracelens-sandbox" },
     { name = "uvicorn", specifier = ">=0.30" },
     { name = "websockets", specifier = ">=14.0" },
 ]

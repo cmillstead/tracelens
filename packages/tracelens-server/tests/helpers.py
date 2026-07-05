@@ -78,6 +78,7 @@ def make_event(
             tlp_pb2.CheckpointRef(
                 checkpoint_id=body_kwargs.get("checkpoint_id", "ckpt-1"),
                 kind=body_kwargs.get("kind", tlp_pb2.Checkpoint.WORKFLOW_START),
+                cas_digest=body_kwargs.get("cas_digest", b""),
             )
         )
         checkpoint_json = body_kwargs.get("checkpoint_json")

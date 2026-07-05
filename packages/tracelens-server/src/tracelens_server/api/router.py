@@ -6,21 +6,58 @@ rule 14).
 
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata
+from pathlib import Path
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from google.protobuf.json_format import MessageToDict
 
 from tracelens_server.api.checklist import build_checklist
 from tracelens_server.finalize import summary_to_public_dict
 from tracelens_server.ingest.errors import TLP_4040, error_body
+from tracelens_server.replay.freeze import FreezeError, _bundle_public, freeze_trace
+from tracelens_server.replay.simulator import ReplayError, run_trace_replay
 
 router = APIRouter()
 
 
 def _event_to_json(event) -> dict:
-    return MessageToDict(event, preserving_proto_field_name=True)
+    data = MessageToDict(event, preserving_proto_field_name=True)
+    if event.HasField("replay") and not event.replay.served_from_ledger:
+        data.setdefault("replay", {})["served_from_ledger"] = False
+    return data
+
+
+async def _request_json_object(request: Request) -> dict:
+    try:
+        payload = await request.json()
+    except ValueError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+async def _trace_exists_for_project(store, project: str, trace_id: str) -> bool:
+    trace_exists = getattr(store, "trace_exists", None)
+    if trace_exists is not None:
+        return await trace_exists(project, trace_id)
+    trace = await store.get_trace(project, trace_id)
+    return bool(trace["events"]) or trace["summary"].get("event_count", 0) not in (0, None)
+
+
+async def _bundle_for_project(store, project: str, bundle_id: str) -> dict | None:
+    row = await store.get_bundle(bundle_id)
+    if row is None:
+        return None
+    return row if await _trace_exists_for_project(store, project, row["trace_id"]) else None
+
+
+async def _replay_for_project(store, project: str, replay_id: str) -> dict | None:
+    row = await store.get_replay_session(replay_id)
+    if row is None:
+        return None
+    return row if await _trace_exists_for_project(store, project, row["original_trace"]) else None
 
 
 @router.get("/api/v2/projects/{project}/traces")
@@ -89,6 +126,114 @@ async def get_trace_score(project: str, trace_id: str, request: Request) -> JSON
     return JSONResponse(content={"data": data, "cursor": None})
 
 
+@router.post("/api/v2/projects/{project}/traces/{trace_id}/freeze")
+async def freeze_trace_endpoint(project: str, trace_id: str, request: Request) -> JSONResponse:
+    payload = await _request_json_object(request)
+    redaction = payload.get("redaction_profile", "standard")
+    ttl_days = payload.get("ttl_days")
+    try:
+        data = await freeze_trace(
+            store=request.app.state.store,
+            blob_store=request.app.state.blob_store,
+            project=project,
+            trace_id=trace_id,
+            bundle_root=request.app.state.bundle_root,
+            redaction_profile=redaction,
+            ttl_days=ttl_days,
+        )
+    except FreezeError as exc:
+        return JSONResponse(status_code=exc.http_status, content=error_body(exc.code, exc.message))
+    return JSONResponse(content={"data": data, "cursor": None})
+
+
+@router.get("/api/v2/projects/{project}/bundles")
+async def list_bundles(project: str, request: Request, trace_id: str | None = None) -> JSONResponse:
+    rows = await request.app.state.store.list_bundles(trace_id)
+    if trace_id is not None:
+        if not await _trace_exists_for_project(request.app.state.store, project, trace_id):
+            rows = []
+    else:
+        rows = [
+            row
+            for row in rows
+            if await _trace_exists_for_project(request.app.state.store, project, row["trace_id"])
+        ]
+    return JSONResponse(
+        content={"data": [_bundle_public(row, project) for row in rows], "cursor": None}
+    )
+
+
+@router.get("/api/v2/projects/{project}/bundles/{bundle_id}")
+async def get_bundle(project: str, bundle_id: str, request: Request) -> JSONResponse:
+    row = await _bundle_for_project(request.app.state.store, project, bundle_id)
+    if row is None:
+        return JSONResponse(
+            status_code=404,
+            content=error_body(TLP_4040, f"bundle not found: {bundle_id}"),
+        )
+    return JSONResponse(content={"data": _bundle_public(row, project), "cursor": None})
+
+
+@router.get("/api/v2/projects/{project}/bundles/{bundle_id}/download")
+async def download_bundle(project: str, bundle_id: str, request: Request):
+    row = await _bundle_for_project(request.app.state.store, project, bundle_id)
+    file_exists = False
+    if row is not None:
+        file_exists = await asyncio.to_thread(Path(row["path"]).is_file)
+    if row is None or not file_exists:
+        return JSONResponse(
+            status_code=404,
+            content=error_body(TLP_4040, f"bundle not found: {bundle_id}"),
+        )
+    return FileResponse(row["path"], media_type="application/octet-stream")
+
+
+@router.post("/api/v2/projects/{project}/replays")
+async def create_replay(project: str, request: Request) -> JSONResponse:
+    payload = await _request_json_object(request)
+    try:
+        data = await run_trace_replay(
+            store=request.app.state.store,
+            pubsub=getattr(request.app.state, "pubsub", None),
+            project=project,
+            trace_id=str(payload.get("trace_id", "")),
+            overrides=payload.get("overrides") or {},
+            max_cost_usd=float(payload.get("max_cost_usd", 5.0)),
+            mode=str(payload.get("mode", "trace")),
+        )
+    except ReplayError as exc:
+        return JSONResponse(status_code=exc.http_status, content=error_body(exc.code, exc.message))
+    return JSONResponse(content={"data": data, "cursor": None})
+
+
+@router.get("/api/v2/projects/{project}/replays/{replay_id}")
+async def get_replay(project: str, replay_id: str, request: Request) -> JSONResponse:
+    row = await _replay_for_project(request.app.state.store, project, replay_id)
+    if row is None:
+        return JSONResponse(
+            status_code=404,
+            content=error_body(TLP_4040, f"replay not found: {replay_id}"),
+        )
+    return JSONResponse(content={"data": row, "cursor": None})
+
+
+@router.get("/api/v2/projects/{project}/replays")
+async def list_replays(project: str, request: Request, trace_id: str | None = None) -> JSONResponse:
+    rows = await request.app.state.store.list_replay_sessions(trace_id)
+    if trace_id is not None:
+        if not await _trace_exists_for_project(request.app.state.store, project, trace_id):
+            rows = []
+    else:
+        rows = [
+            row
+            for row in rows
+            if await _trace_exists_for_project(
+                request.app.state.store, project, row["original_trace"]
+            )
+        ]
+    return JSONResponse(content={"data": rows, "cursor": None})
+
+
 @router.delete("/api/v2/projects/{project}/traces/{trace_id}")
 async def delete_trace(project: str, trace_id: str, request: Request) -> JSONResponse:
     store = request.app.state.store
@@ -106,6 +251,6 @@ async def get_meta(request: Request) -> JSONResponse:
         "version": version,
         "storage_backend": "sqlite",
         "tier": "oss-local",
-        "flags": {"tql": False, "replay": False, "cloud": False},
+        "flags": {"tql": False, "replay": True, "cloud": False},
     }
     return JSONResponse(content={"data": data, "cursor": None})

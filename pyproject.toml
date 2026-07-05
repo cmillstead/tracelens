@@ -10,6 +10,7 @@ members = ["packages/*"]
 tracelens-core = { workspace = true }
 tracelens-sdk = { workspace = true }
 tracelens-sandbox = { workspace = true }
+tracelens-server = { workspace = true }
 
 [dependency-groups]
 dev = [

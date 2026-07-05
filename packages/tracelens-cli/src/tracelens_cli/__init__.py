@@ -17,11 +17,16 @@ app = typer.Typer(
     help="TraceLens — the developer control plane for AI systems (local CLI).",
     no_args_is_help=True,
 )
+sandbox_app = typer.Typer(help="Local harnessed sandbox commands (S2.3).")
+app.add_typer(sandbox_app, name="sandbox")
 console = Console()
 
 DEFAULT_DB_PATH = str(Path.home() / ".tracelens" / "tracelens.db")
 DEFAULT_BLOB_ROOT = str(Path.home() / ".tracelens" / "blobs")
 DEFAULT_ENDPOINT = "http://127.0.0.1:9090"
+OUT_OPTION = typer.Option(None, "--out", help="Output .esb path.")
+ESB_ARGUMENT = typer.Argument(..., help="Bundle path.")
+ENTRYPOINT_OPTION = typer.Option(..., "--entrypoint", help="Entrypoint module:function.")
 
 
 def _schedule_browser_open(url: str) -> None:
@@ -37,6 +42,11 @@ def ui(
     host: str = typer.Option("127.0.0.1", "--host", help="Host/interface to bind to."),
     db: str = typer.Option(DEFAULT_DB_PATH, "--db", help="SQLite database path."),
     blobs: str = typer.Option(DEFAULT_BLOB_ROOT, "--blobs", help="CAS blob storage root."),
+    bundles: str = typer.Option(
+        str(Path.home() / ".tracelens" / "bundles"),
+        "--bundles",
+        help="Execution Snapshot Bundle storage root.",
+    ),
     no_open: bool = typer.Option(False, "--no-open", help="Do not attempt to open the browser."),
 ) -> None:
     """Boot the local TraceLens UI + API server."""
@@ -50,8 +60,98 @@ def ui(
     if not no_open:
         _schedule_browser_open(root_url)
 
-    app_instance = create_app(db_path=db, blob_root=blobs)
+    app_instance = create_app(db_path=db, blob_root=blobs, bundle_root=bundles)
     uvicorn.run(app_instance, host=host, port=port, log_level="info")
+
+
+@app.command()
+def freeze(
+    trace_id: str = typer.Argument(..., help="Trace id to freeze."),
+    project: str = typer.Option("default", "--project", help="Project id."),
+    endpoint: str = typer.Option(DEFAULT_ENDPOINT, "--endpoint", help="TraceLens server endpoint."),
+    redact: str = typer.Option(
+        "standard", "--redact", help="Redaction profile: none|standard|strict."
+    ),
+    ttl_days: int | None = typer.Option(None, "--ttl-days", help="Optional bundle TTL in days."),
+) -> None:
+    """Freeze a trace into a signed replay-fidelity ESB."""
+    import httpx
+
+    payload = {"redaction_profile": redact, "ttl_days": ttl_days}
+    url = f"{endpoint.rstrip('/')}/api/v2/projects/{project}/traces/{trace_id}/freeze"
+    resp = httpx.post(url, json=payload, timeout=30.0)
+    if resp.status_code >= 400:
+        _print_api_error(resp)
+        raise typer.Exit(code=1)
+    data = resp.json()["data"]
+    console.print(f"[green]Frozen[/green] {trace_id} -> {data['bundle_id']}")
+    console.print(data["download_url"])
+
+
+@app.command()
+def pull(
+    trace_id: str = typer.Argument(..., help="Trace id to freeze and download."),
+    project: str = typer.Option("default", "--project", help="Project id."),
+    endpoint: str = typer.Option(DEFAULT_ENDPOINT, "--endpoint", help="TraceLens server endpoint."),
+    redact: str = typer.Option(
+        "standard", "--redact", help="Redaction profile: none|standard|strict."
+    ),
+    out: Path | None = OUT_OPTION,
+) -> None:
+    """Freeze (if needed) and download an ESB."""
+    import httpx
+
+    freeze_url = f"{endpoint.rstrip('/')}/api/v2/projects/{project}/traces/{trace_id}/freeze"
+    resp = httpx.post(
+        freeze_url,
+        json={"redaction_profile": redact, "ttl_days": None},
+        timeout=30.0,
+    )
+    if resp.status_code >= 400:
+        _print_api_error(resp)
+        raise typer.Exit(code=1)
+    data = resp.json()["data"]
+    download_url = f"{endpoint.rstrip('/')}{data['download_url']}"
+    bundle_resp = httpx.get(download_url, timeout=30.0)
+    if bundle_resp.status_code >= 400:
+        _print_api_error(bundle_resp)
+        raise typer.Exit(code=1)
+    out_path = out or Path(f"{trace_id}.esb")
+    out_path.write_bytes(bundle_resp.content)
+    console.print(f"[green]Downloaded[/green] {data['bundle_id']} -> {out_path}")
+
+
+@sandbox_app.command("run")
+def sandbox_run(
+    esb: Path = ESB_ARGUMENT,
+    entrypoint: str = ENTRYPOINT_OPTION,
+) -> None:
+    """Harnessed sandbox run lands in S2.3."""
+    _ = (esb, entrypoint)
+    console.print("[yellow]Harnessed sandbox run is planned for S2.3.[/yellow]")
+    raise typer.Exit(code=2)
+
+
+@sandbox_app.command("verify")
+def sandbox_verify(
+    esb: Path = ESB_ARGUMENT,
+    entrypoint: str = ENTRYPOINT_OPTION,
+) -> None:
+    """Harnessed byte-match verification lands in S2.3."""
+    _ = (esb, entrypoint)
+    console.print("[yellow]Harnessed sandbox verify is planned for S2.3.[/yellow]")
+    raise typer.Exit(code=2)
+
+
+def _print_api_error(resp: object) -> None:
+    try:
+        payload = resp.json()
+    except ValueError:
+        console.print(f"[red]HTTP {resp.status_code}[/red] {resp.text[:500]}")
+        return
+    err = payload.get("error", {}) if isinstance(payload, dict) else {}
+    fallback = "HTTP " + str(resp.status_code)
+    console.print(f"[red]{err.get('code', fallback)}[/red] {err.get('message', '')}")
 
 
 @app.command()

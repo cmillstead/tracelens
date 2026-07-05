@@ -19,10 +19,13 @@ columns are still extracted for indexing/filtering (storage/extract.py).
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import aiosqlite
+from google.protobuf.json_format import ParseDict
 from tracelens_core.generated.tlp.v2 import tlp_pb2
+from tracelens_core.ids import new_ulid
 
 from tracelens_server.storage.extract import EnrichedEvent, extract_row
 from tracelens_server.storage.migrations import run_migrations
@@ -140,7 +143,45 @@ class SQLiteTraceStore:
             for item in events
         ]
         await self._conn.executemany(_INSERT_SQL, rows)
+        await self._upsert_checkpoint_payloads([item.event for item in events])
         await self._conn.commit()
+
+    async def _upsert_checkpoint_payloads(self, events: list[tlp_pb2.Event]) -> None:
+        rows: list[tuple[str, str, str, str, bytes | None]] = []
+        for event in events:
+            if event.WhichOneof("body") != "checkpoint":
+                continue
+            ref = event.checkpoint
+            body: bytes | None = None
+            checkpoint_json = event.attributes.get("checkpoint_json")
+            if checkpoint_json is not None and checkpoint_json.HasField("s"):
+                try:
+                    parsed = json.loads(checkpoint_json.s)
+                    checkpoint = tlp_pb2.Checkpoint()
+                    ParseDict(parsed, checkpoint, ignore_unknown_fields=True)
+                    body = checkpoint.SerializeToString()
+                except Exception:
+                    body = None
+            rows.append(
+                (
+                    ref.checkpoint_id,
+                    event.trace_id,
+                    tlp_pb2.Checkpoint.Kind.Name(ref.kind),
+                    ref.cas_digest.hex(),
+                    body,
+                )
+            )
+        if not rows:
+            return
+        await self._conn.executemany(
+            "INSERT INTO checkpoints (checkpoint_id, trace_id, kind, cas_digest, body) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(checkpoint_id) DO UPDATE SET "
+            "trace_id = excluded.trace_id, kind = excluded.kind, "
+            "cas_digest = excluded.cas_digest, "
+            "body = COALESCE(excluded.body, checkpoints.body)",
+            rows,
+        )
 
     async def get_trace(self, project: str, trace_id: str) -> dict[str, Any]:
         """Summary + all events ordered by (lamport, actor_id, seq) -- never
@@ -217,6 +258,132 @@ class SQLiteTraceStore:
             event.ParseFromString(row["body"])
             events.append(event)
         return events
+
+    async def get_checkpoint_body(self, checkpoint_id: str) -> bytes | None:
+        cursor = await self._conn.execute(
+            "SELECT body FROM checkpoints WHERE checkpoint_id = ?",
+            (checkpoint_id,),
+        )
+        row = await cursor.fetchone()
+        return None if row is None else row["body"]
+
+    async def trace_exists(self, project: str, trace_id: str) -> bool:
+        cursor = await self._conn.execute(
+            "SELECT 1 FROM events WHERE project_id = ? AND trace_id = ? LIMIT 1",
+            (project, trace_id),
+        )
+        if await cursor.fetchone():
+            return True
+        cursor = await self._conn.execute(
+            "SELECT 1 FROM traces WHERE project_id = ? AND trace_id = ? LIMIT 1",
+            (project, trace_id),
+        )
+        return await cursor.fetchone() is not None
+
+    async def insert_bundle(
+        self,
+        *,
+        bundle_id: str,
+        trace_id: str,
+        path: str,
+        redaction: str,
+        signature: str,
+        created_at: str,
+        expires_at: str | None,
+    ) -> None:
+        await self._conn.execute(
+            "INSERT INTO bundles "
+            "(bundle_id, trace_id, path, redaction, signature, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(bundle_id) DO UPDATE SET "
+            "trace_id = excluded.trace_id, path = excluded.path, redaction = excluded.redaction, "
+            "signature = excluded.signature, created_at = excluded.created_at, "
+            "expires_at = excluded.expires_at",
+            (bundle_id, trace_id, path, redaction, signature, created_at, expires_at),
+        )
+        await self._conn.commit()
+
+    async def get_bundle(self, bundle_id: str) -> dict[str, Any] | None:
+        cursor = await self._conn.execute("SELECT * FROM bundles WHERE bundle_id = ?", (bundle_id,))
+        row = await cursor.fetchone()
+        return None if row is None else dict(row)
+
+    async def list_bundles(self, trace_id: str | None = None) -> list[dict[str, Any]]:
+        if trace_id:
+            cursor = await self._conn.execute(
+                "SELECT * FROM bundles WHERE trace_id = ? ORDER BY created_at DESC",
+                (trace_id,),
+            )
+        else:
+            cursor = await self._conn.execute("SELECT * FROM bundles ORDER BY created_at DESC")
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
+
+    async def create_replay_session(
+        self,
+        *,
+        original_trace: str,
+        overrides: str,
+        mode: str,
+        started_by: str = "local",
+    ) -> str:
+        import datetime
+
+        replay_id = new_ulid()
+        created_at = datetime.datetime.now(datetime.UTC).isoformat()
+        await self._conn.execute(
+            "INSERT INTO replay_sessions "
+            "(id, original_trace, overrides, mode, status, result_trace, cost_usd, "
+            "started_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                replay_id,
+                original_trace,
+                overrides,
+                mode,
+                "running",
+                None,
+                0.0,
+                started_by,
+                created_at,
+            ),
+        )
+        await self._conn.commit()
+        return replay_id
+
+    async def finish_replay_session(
+        self,
+        *,
+        replay_id: str,
+        status: str,
+        result_trace: str | None,
+        cost_usd: float,
+    ) -> None:
+        await self._conn.execute(
+            "UPDATE replay_sessions SET status = ?, result_trace = ?, cost_usd = ? WHERE id = ?",
+            (status, result_trace, cost_usd, replay_id),
+        )
+        await self._conn.commit()
+
+    async def get_replay_session(self, replay_id: str) -> dict[str, Any] | None:
+        cursor = await self._conn.execute(
+            "SELECT * FROM replay_sessions WHERE id = ?", (replay_id,)
+        )
+        row = await cursor.fetchone()
+        return None if row is None else dict(row)
+
+    async def list_replay_sessions(self, trace_id: str | None = None) -> list[dict[str, Any]]:
+        if trace_id:
+            cursor = await self._conn.execute(
+                "SELECT * FROM replay_sessions WHERE original_trace = ? ORDER BY created_at DESC",
+                (trace_id,),
+            )
+        else:
+            cursor = await self._conn.execute(
+                "SELECT * FROM replay_sessions ORDER BY created_at DESC"
+            )
+        rows = await cursor.fetchall()
+        return [dict(row) for row in rows]
 
     async def project_references_digest(self, project: str, digest: bytes) -> bool:
         """A-R2.2 (C3 fix) support: does ANY event in `project` reference

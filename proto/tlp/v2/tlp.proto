@@ -652,6 +652,7 @@ message BundleManifest {
   bytes signature = 10;                 // ed25519 over canonical manifest-without-signature
   bytes signer_public_key = 11;
   optional google.protobuf.Timestamp expires_at = 12;
+  bool matchable = 13;                  // false for strict redaction bundles (A-R1.14)
 }
 
 // ---------------------------------------------------------------------------

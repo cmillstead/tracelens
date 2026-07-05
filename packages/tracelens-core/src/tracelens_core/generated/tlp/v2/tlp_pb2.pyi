@@ -1002,7 +1002,7 @@ class EnvManifest(_message.Message):
     def __init__(self, git: _Optional[_Union[GitInfo, _Mapping]] = ..., runtime: _Optional[_Union[RuntimeInfo, _Mapping]] = ..., packages: _Optional[_Mapping[str, str]] = ..., env_vars: _Optional[_Mapping[str, str]] = ..., model_pins: _Optional[_Iterable[_Union[ModelPin, _Mapping]]] = ..., index_pins: _Optional[_Iterable[_Union[IndexPin, _Mapping]]] = ..., prompt_pins: _Optional[_Iterable[_Union[PromptPin, _Mapping]]] = ..., tool_pins: _Optional[_Iterable[_Union[ToolPin, _Mapping]]] = ..., secret_names: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class BundleManifest(_message.Message):
-    __slots__ = ("bundle_version", "trace_id", "created_at", "source_org", "source_project", "source_env", "replayability", "redaction_policy_applied", "content_index", "signature", "signer_public_key", "expires_at")
+    __slots__ = ("bundle_version", "trace_id", "created_at", "source_org", "source_project", "source_env", "replayability", "redaction_policy_applied", "content_index", "signature", "signer_public_key", "expires_at", "matchable")
     class ContentIndexEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -1022,6 +1022,7 @@ class BundleManifest(_message.Message):
     SIGNATURE_FIELD_NUMBER: _ClassVar[int]
     SIGNER_PUBLIC_KEY_FIELD_NUMBER: _ClassVar[int]
     EXPIRES_AT_FIELD_NUMBER: _ClassVar[int]
+    MATCHABLE_FIELD_NUMBER: _ClassVar[int]
     bundle_version: str
     trace_id: str
     created_at: _timestamp_pb2.Timestamp
@@ -1034,7 +1035,8 @@ class BundleManifest(_message.Message):
     signature: bytes
     signer_public_key: bytes
     expires_at: _timestamp_pb2.Timestamp
-    def __init__(self, bundle_version: _Optional[str] = ..., trace_id: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., source_org: _Optional[str] = ..., source_project: _Optional[str] = ..., source_env: _Optional[str] = ..., replayability: _Optional[_Union[ReplayabilityManifest, _Mapping]] = ..., redaction_policy_applied: _Optional[str] = ..., content_index: _Optional[_Mapping[str, bytes]] = ..., signature: _Optional[bytes] = ..., signer_public_key: _Optional[bytes] = ..., expires_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+    matchable: bool
+    def __init__(self, bundle_version: _Optional[str] = ..., trace_id: _Optional[str] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., source_org: _Optional[str] = ..., source_project: _Optional[str] = ..., source_env: _Optional[str] = ..., replayability: _Optional[_Union[ReplayabilityManifest, _Mapping]] = ..., redaction_policy_applied: _Optional[str] = ..., content_index: _Optional[_Mapping[str, bytes]] = ..., signature: _Optional[bytes] = ..., signer_public_key: _Optional[bytes] = ..., expires_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., matchable: _Optional[bool] = ...) -> None: ...
 
 class EventBatch(_message.Message):
     __slots__ = ("events",)

@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S1.7 — OSS polish
+**Active:** S2.3 — harnessed sandbox replay + ESB verify-gate fixtures
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -10,7 +10,10 @@ e2e. E2E: record_demo → server → queryable trace, score 100/sound after S1 h
 boundary declarations. S1.6 Adapters wave 1: OpenAI chat+responses, Anthropic
 messages, LiteLLM callbacks, LangGraph node/router/checkpointer slice; all ship
 optional-dependency-safe installs, fakes, focused tests, and semantic JSONL
-golden fixtures.
+golden fixtures. S2.1/S2.2 replay product wedge: signed ESB freeze/export, ledger
+index, checkpoint/blob closure checks, local bundle storage/API/CLI, and trace-only
+replay through normal ingest/finalization with score gates and fake/local model
+new-sample execution.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -20,7 +23,8 @@ Known polish items (do NOT lose):
 - [ ] uncaptured_nondeterminism + unsynced_concurrent_writes facts wired but never set
       (need detection signals; SPEC_2 §7.5/A-R1.6)
 - [x] PRIVACY: SDK `redact` config param is wired into value capture for
-      none|standard|strict; freeze/export redaction remains S2 scope
+      none|standard|strict; freeze/export redaction is wired for none|standard|strict,
+      with strict bundles marked `matchable=false`
 - [ ] PRIVACY: document `standard` redaction as STRUCTURED-PII ONLY (regex detectors miss
       names/addresses/free-text); default freeze profile for env=prod should be `strict`
       until NER detection exists; note COFR captures data the workflow READ, beyond prompts
@@ -64,4 +68,29 @@ safe optional dependency behavior, no host-app raises, and complete boundary/val
 capture for the supported surface. The replay verification gate is not faked before
 real ESB + verifier support lands.
 
-Next: S1.7 (OSS polish).
+S2.1/S2.2 items (reading list: SPEC_5 §15-§16 + SPEC_2 §7; see docs/spec/MASTER_SPEC.md):
+- [x] Additive `BundleManifest.matchable` proto field and generated Python bindings
+- [x] Freeze refuses OBSERVE/score-0 traces with `TLP-4031`
+- [x] Signed `.esb` writer/reader with manifest/events/checkpoints/blobs/ledger/env members
+- [x] Local Ed25519 signing key under `~/.tracelens/keys/` with private key mode `0600`
+- [x] Checkpoint bodies persisted at ingest; old/missing checkpoint closure fails `TLP-4005`
+      with missing digest details
+- [x] Blob closure streamed into bundles and missing blob digests reported by `TLP-4005`
+- [x] Strict redaction strips content, preserves digests/redaction metadata, and makes bundles
+      non-matchable for content overrides
+- [x] Bundle/replay SQLite accessors, API endpoints, and `tracelens freeze|pull` CLI commands
+- [x] `tracelens sandbox run|verify` remain explicit S2.3 stubs
+- [x] Trace-only replay enforces score bands, validates overrides with `TLP-4220`, tracks budget
+      aborts, and routes replay events through normal ingest/finalization
+- [x] Ledger-served copied events set `served_from_ledger=true`; re-executed model request/
+      response events set `attributes["new_sample"].b=true`
+
+S2.3+ deferred:
+- Harnessed sandbox process rehydration and boundary interception
+- Real hosted-provider replay clients beyond the fake/local provider interface
+- Diff UI, divergence report UX, and replay-session operational polish
+- Permanent `.esb` golden bundle verification in `make verify-gate`; current gate remains an
+  honest documented skip until fixtures and verifier are complete
+
+Next: S2.3 (harnessed sandbox replay + ESB verify-gate fixtures), with S1.7 polish backlog
+still tracked above.
