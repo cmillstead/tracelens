@@ -1,0 +1,142 @@
+<!doctype html>
+<!-- Profiler lens styling reference — grounded in the REAL implementation:
+     class names match ui/src/components/ProfilerPanel.tsx exactly
+     (profile-summary, profile-grid, profile-section, profile-flame-row,
+     span-dot--{class}, profile-bar, profile-stack, profile-candidates,
+     profile-breakdown, profile-caveats, muted-copy, active).
+     Tokens are ui/src/theme/tokens.css verbatim. Open in a browser; lift the
+     CSS below into ui/src/styles.css when polishing. Data is illustrative. -->
+<html><head><meta charset="utf-8"><title>Profiler mockup</title>
+<style>
+:root {
+  --bg:#09090b; --bg-raised:#18181b; --bg-overlay:#27272a;
+  --border:#27272a; --border-strong:#3f3f46;
+  --text:#e4e4e7; --text-dim:#a1a1aa; --text-faint:#52525b;
+  --accent:#6366f1; --success:#10b981; --failure:#f43f5e; --warning:#f59e0b;
+  --span-model:#6366f1; --span-tool:#06b6d4; --span-retrieval:#14b8a6;
+  --span-router:#f97316; --span-validation:#f59e0b; --span-step:#71717a;
+  --band-sound:#10b981;
+  --font-ui:"Inter",system-ui,sans-serif; --font-mono:"JetBrains Mono",ui-monospace,monospace;
+  --text-base:13px; --radius:6px; --transition:120ms ease-out;
+}
+body { background:var(--bg); color:var(--text); font:400 var(--text-base)/1.5 var(--font-ui); margin:0; padding:20px; }
+
+.profiler-panel { max-width:1100px; margin:0 auto; }
+
+.profile-summary { display:flex; gap:8px; margin-bottom:14px; }
+.profile-summary .metric { flex:1; background:var(--bg-raised); border-radius:var(--radius); padding:8px 12px; }
+.profile-summary .metric__label { font-size:11px; color:var(--text-faint); }
+.profile-summary .metric__value { font-size:16px; font-weight:500; }
+
+.profile-caveats { font-size:11px; color:var(--warning); background:#78350f22;
+  border:1px solid #78350f55; border-radius:var(--radius); padding:5px 10px; margin-bottom:12px; }
+
+.profile-grid { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:12px; }
+.profile-section { background:#131316; border:1px solid var(--border); border-radius:var(--radius); padding:10px 12px; }
+.profile-section--wide { grid-column:1 / -1; }
+.profile-section h3 { font-size:12px; font-weight:500; color:var(--text-dim); margin:0 0 8px; }
+.profile-section h3 .hint { font-weight:400; color:var(--text-faint); }
+
+.profile-flame { font:11px/1 var(--font-mono); }
+.profile-flame-row { display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:4px;
+  border:1px solid transparent; cursor:pointer; transition:background var(--transition); }
+.profile-flame-row:hover { background:var(--bg-raised); }
+.profile-flame-row.active { background:#6366f11a; border-color:#6366f166; }
+.profile-flame-row__name { width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.span-dot { width:8px; height:8px; border-radius:2px; flex:none; }
+.span-dot--model{background:var(--span-model)} .span-dot--tool{background:var(--span-tool)}
+.span-dot--retrieval{background:var(--span-retrieval)} .span-dot--router{background:var(--span-router)}
+.span-dot--validation{background:var(--span-validation)} .span-dot--step{background:var(--span-step)}
+.profile-bar { flex:1; height:12px; background:var(--bg-overlay); border-radius:2px; position:relative; overflow:hidden; }
+.profile-bar i { position:absolute; inset:0; border-radius:2px; }
+.profile-bar i.self { opacity:1; } .profile-bar i.total { opacity:.25; }
+.profile-flame-row__ms { width:64px; text-align:right; color:var(--text-dim); }
+
+.profile-stack { font-size:12px; }
+.profile-stack > * { display:flex; justify-content:space-between; padding:4px 6px; border-radius:4px; cursor:pointer; }
+.profile-stack > *:hover { background:var(--bg-raised); }
+.profile-stack > *.active { background:#6366f11a; }
+.profile-stack .ms { color:var(--text-faint); font-family:var(--font-mono); }
+
+.profile-breakdown .row { font-size:11px; color:var(--text-dim); display:flex; justify-content:space-between; margin-top:6px; }
+.profile-breakdown .track { height:6px; background:var(--bg-overlay); border-radius:3px; margin-top:3px; }
+.profile-breakdown .track i { display:block; height:6px; border-radius:3px; }
+
+.profile-candidates .cand { padding:6px 0; border-top:1px solid var(--border); }
+.profile-candidates .cand:first-child { border-top:0; }
+.profile-candidates .cand__pair { font-size:12px; }
+.profile-candidates .cand__reason { font-size:11px; color:var(--text-faint); }
+.profile-candidates .cand__saving { font-size:11px; color:var(--success); }
+
+.muted-copy { font-size:11px; color:var(--text-faint); }
+</style></head><body>
+
+<section class="profiler-panel" aria-label="Profiler">
+  <div class="profile-summary">
+    <div class="metric"><div class="metric__label">duration</div><div class="metric__value">9.12 s</div></div>
+    <div class="metric"><div class="metric__label">cost</div><div class="metric__value">$0.213</div></div>
+    <div class="metric"><div class="metric__label">tokens</div><div class="metric__value">14.2k</div></div>
+    <div class="metric"><div class="metric__label">model calls</div><div class="metric__value">3</div></div>
+    <div class="metric"><div class="metric__label">tools</div><div class="metric__value">2</div></div>
+  </div>
+
+  <div class="profile-caveats">observed critical path · 2 spans used wall-clock fallback · durations prefer recorded metrics</div>
+
+  <div class="profile-grid">
+    <section class="profile-section profile-section--wide">
+      <h3>flame · by total time <span class="hint">— solid = self, faded = subtree</span></h3>
+      <div class="profile-flame">
+        <div class="profile-flame-row"><span class="span-dot span-dot--step"></span><span class="profile-flame-row__name">support-triage</span><span class="profile-bar"><i class="total" style="width:100%;background:var(--span-step)"></i><i class="self" style="width:4%;background:var(--span-step)"></i></span><span class="profile-flame-row__ms">9120</span></div>
+        <div class="profile-flame-row"><span class="span-dot span-dot--model"></span><span class="profile-flame-row__name" style="padding-left:14px">plan · gpt-4o</span><span class="profile-bar"><i class="self" style="width:23%;background:var(--span-model)"></i></span><span class="profile-flame-row__ms">2104</span></div>
+        <div class="profile-flame-row"><span class="span-dot span-dot--retrieval"></span><span class="profile-flame-row__name" style="padding-left:14px">docs-v3</span><span class="profile-bar"><i class="self" style="width:9%;background:var(--span-retrieval)"></i></span><span class="profile-flame-row__ms">781</span></div>
+        <div class="profile-flame-row"><span class="span-dot span-dot--tool"></span><span class="profile-flame-row__name" style="padding-left:14px">fetch_profile</span><span class="profile-bar"><i class="self" style="width:7%;background:var(--span-tool)"></i></span><span class="profile-flame-row__ms">640</span></div>
+        <div class="profile-flame-row active"><span class="span-dot span-dot--model"></span><span class="profile-flame-row__name" style="padding-left:14px">draft · gpt-4o</span><span class="profile-bar"><i class="self" style="width:46%;background:var(--span-model)"></i></span><span class="profile-flame-row__ms">4207</span></div>
+        <div class="profile-flame-row"><span class="span-dot span-dot--tool"></span><span class="profile-flame-row__name" style="padding-left:14px">format_ticket</span><span class="profile-bar"><i class="self" style="width:3.4%;background:var(--span-tool)"></i></span><span class="profile-flame-row__ms">312</span></div>
+        <div class="profile-flame-row"><span class="span-dot span-dot--validation"></span><span class="profile-flame-row__name" style="padding-left:14px">json_schema</span><span class="profile-bar"><i class="self" style="width:0.5%;background:var(--span-validation)"></i></span><span class="profile-flame-row__ms">45</span></div>
+      </div>
+    </section>
+
+    <section class="profile-section">
+      <h3>observed critical path <span class="hint">— 81% of trace · confidence: observed</span></h3>
+      <div class="profile-stack">
+        <div><span>plan · gpt-4o</span><span class="ms">2104 ms</span></div>
+        <div><span>docs-v3</span><span class="ms">781 ms</span></div>
+        <div class="active"><span>draft · gpt-4o</span><span class="ms">4207 ms</span></div>
+        <div><span>format_ticket</span><span class="ms">312 ms</span></div>
+      </div>
+    </section>
+
+    <section class="profile-section">
+      <h3>context growth <span class="hint">— tokens in per model call · no limit pin recorded</span></h3>
+      <div class="profile-stack">
+        <div><span>plan</span><span class="ms">2.1k</span></div>
+        <div><span>draft</span><span class="ms">6.8k</span></div>
+        <div class="active"><span>draft · retry</span><span class="ms">11.4k</span></div>
+      </div>
+    </section>
+
+    <section class="profile-section">
+      <h3>cost by class</h3>
+      <div class="profile-breakdown">
+        <div class="row"><span style="color:var(--span-model)">model</span><span>$0.197</span></div>
+        <div class="track"><i style="width:92%;background:var(--span-model)"></i></div>
+        <div class="row"><span style="color:var(--span-tool)">tool</span><span>$0.011</span></div>
+        <div class="track"><i style="width:5%;background:var(--span-tool)"></i></div>
+        <div class="row"><span style="color:var(--span-retrieval)">retrieval</span><span>$0.005</span></div>
+        <div class="track"><i style="width:3%;background:var(--span-retrieval)"></i></div>
+      </div>
+    </section>
+
+    <section class="profile-section profile-section--wide">
+      <h3>parallelism candidates <span class="hint">— candidates, not safe rewrites</span></h3>
+      <div class="profile-candidates">
+        <div class="cand">
+          <div class="cand__pair">docs-v3 + fetch_profile</div>
+          <div class="cand__reason">sibling reads, sequential timing, no recorded data dependency</div>
+          <div class="cand__saving">candidate · ~640 ms if concurrent</div>
+        </div>
+      </div>
+    </section>
+  </div>
+</section>
+</body></html>
