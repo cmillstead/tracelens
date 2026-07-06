@@ -108,6 +108,7 @@ async def build_diff_report(
 
     left = await store.get_trace(project, trace_a)
     right = await store.get_trace(project, trace_b)
+    divergences = await _load_replay_divergences(store, trace_a, trace_b)
     counters = _MetaCounters()
     json_blobs = await _load_json_blobs(blob_store, left["events"] + right["events"], counters)
     return await asyncio.to_thread(
@@ -117,6 +118,7 @@ async def build_diff_report(
         trace_b,
         left,
         right,
+        divergences,
         json_blobs,
         counters,
     )
@@ -128,6 +130,7 @@ def _build_diff_report_sync(
     trace_b: str,
     left: dict[str, Any],
     right: dict[str, Any],
+    divergences: list[dict[str, Any]],
     json_blobs: dict[str, Any],
     counters: _MetaCounters,
 ) -> dict[str, Any]:
@@ -187,9 +190,7 @@ def _build_diff_report_sync(
     return {
         "summary": summary,
         "spans": spans,
-        # S2.2's trace-only simulator does not persist divergence rows yet; S2.4
-        # keeps the response member stable and documents that persistence gap.
-        "divergences": [],
+        "divergences": divergences,
         "meta": {
             "alignment_mode": alignment_mode,
             "caps": {
@@ -206,6 +207,32 @@ def _build_diff_report_sync(
             "full_payloads": "fetch via relative event_ref or blob_ref urls",
         },
     }
+
+
+async def _load_replay_divergences(
+    store: Any,
+    trace_a: str,
+    trace_b: str,
+) -> list[dict[str, Any]]:
+    getter = getattr(store, "get_replay_session_by_result_trace", None)
+    if getter is None:
+        return []
+    divergences: list[dict[str, Any]] = []
+    for side, trace_id in (("a", trace_a), ("b", trace_b)):
+        row = await getter(trace_id)
+        if not row:
+            continue
+        replay_divergences = row.get("divergences") or []
+        if not isinstance(replay_divergences, list):
+            continue
+        for item in replay_divergences:
+            if isinstance(item, dict):
+                bounded = dict(item)
+                bounded.setdefault("trace_side", side)
+                bounded.setdefault("replay_id", row.get("id"))
+                bounded.setdefault("result_trace", row.get("result_trace"))
+                divergences.append(bounded)
+    return divergences
 
 
 async def _load_json_blobs(

@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S2.6 — Hosted-provider replay clients and replay divergence persistence
+**Active:** S3.1 planning — Profiler lens
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -20,6 +20,11 @@ typed diffs, source-span replay alignment, LCS arbitrary-trace alignment, relati
 digest/ref payload descriptors, and API-shape tests. S2.5 Experiments lens UI:
 score-gate mirroring, trace-mode replay launcher, ultimate-ancestor experiment tree,
 replay-session labels, and minimal bounded DiffViewer.
+S2.6 hosted-provider replay slice: persisted replay divergences/failure metadata,
+`TLP-4093` replay-budget errors, single `DivergenceKind` vocabulary, deterministic
+fake provider, optional lazy OpenAI/Anthropic replay providers, local-only
+`~/.tracelens/secrets.toml` key hygiene, hard budget-before-call/retry enforcement,
+provider timeout/retry handling, and DiffReport replay-divergence surfacing.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -139,6 +144,28 @@ S2.5 items (reading list: SPEC_6 §21.6/§21.8 + SPEC_5 §16.6/§17):
 - [x] UI core tests cover replay gate states, ultimate-ancestor experiment tree
       grouping, and DiffReport delta helper behavior
 
+S2.6 items (reading list: SPEC_5 §16.2/§17 + SPEC_8 error appendix):
+- [x] `TLP-4093 replay budget exceeded` added for user replay-budget aborts;
+      `TLP-4029` remains cloud rate/plan-limit only
+- [x] `tracelens_sandbox.contracts.DivergenceKind` is the single divergence
+      vocabulary for sandbox and trace-only replay kinds
+- [x] Replay sessions persist bounded divergence JSON, error code/message,
+      provider call count, projected budget, and actual replay cost
+- [x] Replay list/get/create and DiffReport expose persisted replay divergence
+      metadata using bounded refs/digests and kind names, not raw large payloads
+- [x] Trace-only replay executes dirty model spans through a provider interface;
+      fake provider is deterministic and OpenAI/Anthropic providers lazy-import
+      optional SDKs
+- [x] Provider keys load only from `~/.tracelens/secrets.toml`; symlinks and bad
+      POSIX permissions are refused, Windows mode checks warn/continue, and key
+      values are never returned or persisted
+- [x] Budget is checked before every call and retry, unknown-price models use a
+      conservative fallback estimate, and budget failures abort before provider calls
+- [x] Hosted calls have per-call timeout and at most two retries for 429/5xx;
+      timeout/final provider errors persist `provider_error`
+- [x] Re-executed model events carry `new_sample=true`; ledger-served copied
+      events remain copied from recorded content with `served_from_ledger=true`
+
 S2.5+ deferred:
 - Harnessed REHYDRATION: boundary interception in the child, ledger-served outputs,
   clock/rng/uuid/input streams served from the ledger (SPEC_5 §16.3 step 5 / §16.5).
@@ -146,10 +173,9 @@ S2.5+ deferred:
   committed fixtures, NOT yet the spec's ledger-served contract (REVIEW_LOG A1).
 - SDK auto-spool under TRACELENS_SANDBOX=1 (arbitrary apps under harness without
   manual FileTransport wiring)
-- Real hosted-provider replay clients beyond the fake/local provider interface
-- Persist trace-only replay divergences into `replay_sessions`
 - Full Diff UI polish, DivergenceView, and replay-session operational polish beyond
   the minimal S2.5 DiffViewer
+- Live tool/retrieval/memory replay and full-mode branch following beyond trace-only
+  model replay
 
-Next: S2.6 hosted-provider replay clients, replay divergence persistence, and
-provider-key/budget hygiene; S1.7 polish backlog still tracked above.
+Next: plan S3.1 Profiler lens; S1.7 polish backlog still tracked above.

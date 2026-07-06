@@ -38,10 +38,21 @@ class LedgerKey:
 
 
 class DivergenceKind(StrEnum):
+    """Shared replay divergence vocabulary.
+
+    Harnessed verification currently emits the first four kinds below; the
+    trace-only replay product persists the full set so DivergenceView has one
+    contract rather than a sandbox/server mapping layer.
+    """
+
     INPUT_MISMATCH = "input_mismatch"  # key hit, digest differs (code drift / nondeterminism)
     LEDGER_MISS = "ledger_miss"  # no entry (inserted call / COFR miss)
     BRANCH = "branch"  # router chose a path with no recorded subtree
     EXHAUSTED_STREAM = "exhausted_stream"  # clock/rng/uuid/input stream ran out
+    BUDGET_EXCEEDED = "budget_exceeded"  # replay budget exhausted before a call/retry
+    PROVIDER_ERROR = "provider_error"  # hosted model provider failed or timed out
+    UNSUPPORTED_BOUNDARY = "unsupported_boundary"  # requested live/replay boundary unavailable
+    COFR_MISS = "cofr_miss"  # memory key absent from copy-on-first-read snapshot
 
 
 @dataclass

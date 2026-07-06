@@ -29,9 +29,10 @@ TLP_4001 = "TLP-4001"  # envelope failed validation
 TLP_4002 = "TLP-4002"  # invalid timestamp/lamport
 TLP_4003 = "TLP-4003"  # event exceeds wire limit (CAS required) -- dual-purposed, see module doc
 TLP_4005 = "TLP-4005"  # blob closure incomplete (freeze) -- reused for write-time integrity
-TLP_4029 = "TLP-4029"  # rate/plan limit; used for replay budget aborts
+TLP_4029 = "TLP-4029"  # rate/plan limit; Retry-After set
 TLP_4031 = "TLP-4031"  # band insufficient for requested replay/freeze mode
 TLP_4040 = "TLP-4040"  # not found
+TLP_4093 = "TLP-4093"  # replay budget exceeded
 TLP_4220 = "TLP-4220"  # override references unknown span/boundary
 TLP_5000 = "TLP-5000"  # internal
 

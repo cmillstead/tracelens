@@ -76,6 +76,7 @@ Multi-service bundle semantics (context propagation exists; bundles v2.1) · str
 | TLP-4031 | 403 | band insufficient for requested replay mode |
 | TLP-4040 | 404 | trace/project/bundle not found |
 | TLP-4090 | 409 | replay already running for trace+user |
+| TLP-4093 | 409 | replay budget exceeded |
 | TLP-4029 | 429 | rate/plan limit; Retry-After set |
 | TLP-4220 | 422 | override references unknown span/boundary |
 | TLP-5000 | 500 | internal |

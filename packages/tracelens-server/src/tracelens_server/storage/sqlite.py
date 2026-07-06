@@ -358,10 +358,27 @@ class SQLiteTraceStore:
         status: str,
         result_trace: str | None,
         cost_usd: float,
+        divergences: list[dict[str, Any]] | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        provider_calls: int = 0,
+        budget_projected_usd: float = 0.0,
     ) -> None:
         await self._conn.execute(
-            "UPDATE replay_sessions SET status = ?, result_trace = ?, cost_usd = ? WHERE id = ?",
-            (status, result_trace, cost_usd, replay_id),
+            "UPDATE replay_sessions SET status = ?, result_trace = ?, cost_usd = ?, "
+            "divergences = ?, error_code = ?, error_message = ?, provider_calls = ?, "
+            "budget_projected_usd = ? WHERE id = ?",
+            (
+                status,
+                result_trace,
+                cost_usd,
+                json.dumps(divergences or [], sort_keys=True),
+                error_code,
+                error_message,
+                provider_calls,
+                budget_projected_usd,
+                replay_id,
+            ),
         )
         await self._conn.commit()
 
@@ -370,7 +387,15 @@ class SQLiteTraceStore:
             "SELECT * FROM replay_sessions WHERE id = ?", (replay_id,)
         )
         row = await cursor.fetchone()
-        return None if row is None else dict(row)
+        return None if row is None else _replay_session_row(dict(row))
+
+    async def get_replay_session_by_result_trace(self, result_trace: str) -> dict[str, Any] | None:
+        cursor = await self._conn.execute(
+            "SELECT * FROM replay_sessions WHERE result_trace = ? ORDER BY created_at DESC LIMIT 1",
+            (result_trace,),
+        )
+        row = await cursor.fetchone()
+        return None if row is None else _replay_session_row(dict(row))
 
     async def list_replay_sessions(self, trace_id: str | None = None) -> list[dict[str, Any]]:
         if trace_id:
@@ -383,7 +408,7 @@ class SQLiteTraceStore:
                 "SELECT * FROM replay_sessions ORDER BY created_at DESC"
             )
         rows = await cursor.fetchall()
-        return [dict(row) for row in rows]
+        return [_replay_session_row(dict(row)) for row in rows]
 
     async def project_references_digest(self, project: str, digest: bytes) -> bool:
         """A-R2.2 (C3 fix) support: does ANY event in `project` reference
@@ -633,6 +658,21 @@ def _encode_cursor(started_at: str, trace_id: str) -> str:
 def _decode_cursor(cursor: str) -> tuple[str, str]:
     started_at, _, trace_id = cursor.partition("\x1f")
     return started_at, trace_id
+
+
+def _replay_session_row(row: dict[str, Any]) -> dict[str, Any]:
+    divergences = row.get("divergences")
+    if isinstance(divergences, str):
+        try:
+            parsed = json.loads(divergences)
+        except (TypeError, ValueError):
+            parsed = []
+        row["divergences"] = parsed if isinstance(parsed, list) else []
+    elif divergences is None:
+        row["divergences"] = []
+    row["provider_calls"] = int(row.get("provider_calls") or 0)
+    row["budget_projected_usd"] = float(row.get("budget_projected_usd") or 0)
+    return row
 
 
 # ---------------------------------------------------------------------------

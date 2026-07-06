@@ -32,10 +32,28 @@ export interface ReplaySession {
   status: string;
   result_trace: string | null;
   cost_usd: number;
+  error_code?: string | null;
+  error_message?: string | null;
+  provider_calls?: number;
+  budget_projected_usd?: number;
   started_by: string | null;
   created_at: string;
   summary?: TraceSummary;
-  divergences?: unknown[];
+  divergences?: ReplayDivergence[];
+}
+
+export interface ReplayDivergence {
+  kind: string;
+  source_span?: string;
+  boundary_id?: string;
+  policy?: string;
+  detail?: string;
+  provider?: string;
+  model?: string;
+  replay_id?: string;
+  result_trace?: string;
+  trace_side?: "a" | "b";
+  [key: string]: unknown;
 }
 
 export interface ReplayCreatePayload {
@@ -93,7 +111,7 @@ export interface DiffReport {
     spans: { matched: number; added: number; removed: number; changed: number };
   };
   spans: DiffSpan[];
-  divergences: unknown[];
+  divergences: ReplayDivergence[];
   meta: {
     alignment_mode: "source_span" | "lcs";
     caps: Record<string, number>;

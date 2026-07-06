@@ -6,6 +6,8 @@ import asyncio
 import datetime
 import gzip
 import json
+import logging
+import sys
 import zipfile
 
 import pytest
@@ -22,6 +24,18 @@ from tracelens_sandbox.bundle import (
     BundleSignatureError,
 )
 from tracelens_server.app import create_app
+from tracelens_server.replay import simulator
+from tracelens_server.replay.providers import (
+    AnthropicReplayProvider,
+    OpenAIReplayProvider,
+    ProviderRegistry,
+    ReplayModelRequest,
+    ReplayModelResult,
+    ReplayProviderError,
+    ReplayProviderTimeout,
+    execute_with_timeout,
+    load_provider_secrets,
+)
 
 from .helpers import make_event
 
@@ -386,8 +400,13 @@ def test_replay_budget_mode_memory_and_partial_band_gates(client):
             "max_cost_usd": 0,
         },
     )
-    assert budget.status_code == 429
-    assert budget.json()["error"]["code"] == "TLP-4029"
+    assert budget.status_code == 409
+    assert budget.json()["error"]["code"] == "TLP-4093"
+    rows = client.get(f"/api/v2/projects/proj-1/replays?trace_id={trace_id}").json()["data"]
+    assert rows[0]["status"] == "error"
+    assert rows[0]["error_code"] == "TLP-4093"
+    assert rows[0]["provider_calls"] == 0
+    assert rows[0]["divergences"][0]["kind"] == "budget_exceeded"
 
     mode = client.post(
         "/api/v2/projects/proj-1/replays",
@@ -446,3 +465,359 @@ def test_replay_unknown_override_returns_4220(client):
 
     assert resp.status_code == 422
     assert resp.json()["error"]["code"] == "TLP-4220"
+
+
+class _CountingProvider:
+    def __init__(
+        self,
+        *,
+        result: ReplayModelResult | None = None,
+        failures: list[ReplayProviderError] | None = None,
+    ) -> None:
+        self.calls = 0
+        self.result = result or ReplayModelResult(
+            output={"content": "hosted"},
+            model_snapshot="unknown-hosted-model",
+            tokens_in=12,
+            tokens_out=8,
+            cost_usd=0.0001,
+        )
+        self.failures = list(failures or [])
+
+    async def execute(self, _request: ReplayModelRequest) -> ReplayModelResult:
+        self.calls += 1
+        if self.failures:
+            raise self.failures.pop(0)
+        return self.result
+
+
+def _install_registry(monkeypatch, provider_name: str, provider: _CountingProvider) -> None:
+    monkeypatch.setattr(
+        simulator,
+        "ProviderRegistry",
+        lambda: ProviderRegistry(clients={provider_name: provider}),
+    )
+
+
+def test_unknown_price_model_small_budget_never_calls_provider(client, monkeypatch):
+    trace_id = "trc-unknown-price-budget"
+    _post_events(client, _sound_trace(trace_id))
+    provider = _CountingProvider()
+    _install_registry(monkeypatch, "openai", provider)
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/replays",
+        json={
+            "trace_id": trace_id,
+            "overrides": {
+                "model_calls": {
+                    "span-model-s2": {"provider": "openai", "model": "unknown-price-model"}
+                }
+            },
+            "max_cost_usd": 0.000001,
+        },
+    )
+
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "TLP-4093"
+    assert provider.calls == 0
+    row = client.get(f"/api/v2/projects/proj-1/replays?trace_id={trace_id}").json()["data"][0]
+    assert row["divergences"][0]["kind"] == "budget_exceeded"
+
+
+def test_replay_rechecks_budget_before_retry_and_persists_divergence(client, monkeypatch):
+    trace_id = "trc-budget-before-retry"
+    _post_events(client, _sound_trace(trace_id))
+    provider = _CountingProvider(
+        failures=[ReplayProviderError("rate limited", retryable=True, http_status=429)]
+    )
+    _install_registry(monkeypatch, "openai", provider)
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/replays",
+        json={
+            "trace_id": trace_id,
+            "overrides": {
+                "model_calls": {
+                    "span-model-s2": {"provider": "openai", "model": "unknown-price-model"}
+                }
+            },
+            "max_cost_usd": 0.5,
+        },
+    )
+
+    assert resp.status_code == 409
+    assert resp.json()["error"]["code"] == "TLP-4093"
+    assert provider.calls == 1
+    row = client.get(f"/api/v2/projects/proj-1/replays?trace_id={trace_id}").json()["data"][0]
+    assert row["provider_calls"] == 1
+    assert row["divergences"][0]["kind"] == "budget_exceeded"
+
+
+def test_retry_behavior_is_capped_and_success_records_provider_counts(client, monkeypatch):
+    trace_id = "trc-provider-retry-success"
+    _post_events(client, _sound_trace(trace_id))
+    provider = _CountingProvider(
+        failures=[
+            ReplayProviderError("busy", retryable=True, http_status=500),
+            ReplayProviderError("busy", retryable=True, http_status=500),
+        ]
+    )
+    _install_registry(monkeypatch, "openai", provider)
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/replays",
+        json={
+            "trace_id": trace_id,
+            "overrides": {
+                "model_calls": {
+                    "span-model-s2": {"provider": "openai", "model": "unknown-price-model"}
+                }
+            },
+            "max_cost_usd": 5.0,
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert provider.calls == 3
+    assert data["provider_calls"] == 3
+    assert 0.8 < data["budget_projected_usd"] < 0.9
+    assert data["divergences"] == []
+
+
+def test_provider_capability_errors_are_user_facing_4031(client, monkeypatch):
+    trace_id = "trc-provider-not-configured"
+    _post_events(client, _sound_trace(trace_id))
+    monkeypatch.setattr(simulator, "ProviderRegistry", lambda: ProviderRegistry(clients={}))
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/replays",
+        json={
+            "trace_id": trace_id,
+            "overrides": {
+                "model_calls": {"span-model-s2": {"provider": "openai", "model": "gpt-test"}}
+            },
+            "max_cost_usd": 5.0,
+        },
+    )
+
+    assert resp.status_code == 403
+    assert resp.json()["error"]["code"] == "TLP-4031"
+    row = client.get(f"/api/v2/projects/proj-1/replays?trace_id={trace_id}").json()["data"][0]
+    assert row["error_code"] == "TLP-4031"
+    assert row["divergences"][0]["kind"] == "unsupported_boundary"
+
+
+def test_provider_timeout_and_non_retryable_errors_persist_provider_error(client, monkeypatch):
+    trace_id = "trc-provider-error"
+    _post_events(client, _sound_trace(trace_id))
+    provider = _CountingProvider(
+        failures=[ReplayProviderError("bad request", retryable=False, http_status=400)]
+    )
+    _install_registry(monkeypatch, "openai", provider)
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/replays",
+        json={
+            "trace_id": trace_id,
+            "overrides": {
+                "model_calls": {
+                    "span-model-s2": {"provider": "openai", "model": "unknown-price-model"}
+                }
+            },
+            "max_cost_usd": 5.0,
+        },
+    )
+
+    assert resp.status_code == 500
+    assert provider.calls == 1
+    row = client.get(f"/api/v2/projects/proj-1/replays?trace_id={trace_id}").json()["data"][0]
+    assert row["error_code"] == "TLP-5000"
+    assert row["provider_calls"] == 1
+    assert row["divergences"][0]["kind"] == "provider_error"
+
+
+def test_diff_report_includes_persisted_replay_divergences(client):
+    trace_id = "trc-diff-replay-divergence"
+    _post_events(client, _sound_trace(trace_id))
+
+    failed = client.post(
+        "/api/v2/projects/proj-1/replays",
+        json={
+            "trace_id": trace_id,
+            "overrides": {"model_calls": {"span-model-s2": {"model": "fake-new"}}},
+            "max_cost_usd": 0,
+        },
+    )
+    assert failed.status_code == 409
+    replay = client.post(
+        "/api/v2/projects/proj-1/replays",
+        json={
+            "trace_id": trace_id,
+            "overrides": {"model_calls": {"span-model-s2": {"model": "fake-new"}}},
+            "max_cost_usd": 5,
+        },
+    )
+    assert replay.status_code == 200, replay.text
+    replay_id = replay.json()["data"]["id"]
+    asyncio.run(
+        client.app.state.store.finish_replay_session(
+            replay_id=replay_id,
+            status="complete",
+            result_trace=replay.json()["data"]["result_trace"],
+            cost_usd=replay.json()["data"]["cost_usd"],
+            divergences=[{"kind": "provider_error", "source_span": "span-model-s2"}],
+            provider_calls=1,
+            budget_projected_usd=0.001,
+        )
+    )
+
+    diff = client.post(
+        "/api/v2/projects/proj-1/diff",
+        json={"trace_a": trace_id, "trace_b": replay.json()["data"]["result_trace"]},
+    )
+
+    assert diff.status_code == 200, diff.text
+    divergences = diff.json()["data"]["divergences"]
+    assert divergences[0]["kind"] == "provider_error"
+    assert divergences[0]["replay_id"] == replay_id
+    assert divergences[0]["trace_side"] == "b"
+
+
+def test_secrets_loader_hygiene(tmp_path, monkeypatch, caplog):
+    secrets = tmp_path / "secrets.toml"
+    secrets.write_text('[providers.openai]\napi_key = "sk-test-secret"\n', encoding="utf-8")
+    if sys.platform != "win32":
+        secrets.chmod(0o600)
+    assert load_provider_secrets(secrets)["openai"]["api_key"] == "sk-test-secret"
+
+    symlink = tmp_path / "link.toml"
+    symlink.symlink_to(secrets)
+    with pytest.raises(ReplayProviderError, match="symlink"):
+        load_provider_secrets(symlink)
+
+    dangling = tmp_path / "dangling.toml"
+    dangling.symlink_to(tmp_path / "missing.toml")
+    with pytest.raises(ReplayProviderError, match="symlink"):
+        load_provider_secrets(dangling)
+
+    if sys.platform != "win32":
+        secrets.chmod(0o644)
+        with pytest.raises(ReplayProviderError, match="0600"):
+            load_provider_secrets(secrets)
+
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setattr("tracelens_server.replay.providers.sys.platform", "win32")
+    assert load_provider_secrets(secrets)["openai"]["api_key"] == "sk-test-secret"
+    assert "skipping POSIX mode check" in caplog.text
+
+
+def test_execute_with_timeout_does_not_hang():
+    class SlowProvider:
+        async def execute(self, _request: ReplayModelRequest) -> ReplayModelResult:
+            await asyncio.sleep(1)
+            return ReplayModelResult(output={}, model_snapshot="fake")
+
+    request = ReplayModelRequest(
+        provider="fake",
+        model="fake",
+        request={},
+        max_tokens=1,
+        source_span="span-timeout",
+        boundary_id="model:fake",
+    )
+    with pytest.raises(ReplayProviderTimeout):
+        asyncio.run(execute_with_timeout(SlowProvider(), request, timeout_seconds=0.01))
+
+
+def test_fake_provider_replay_is_deterministic_queryable_and_does_not_leak_secret(client):
+    trace_id = "trc-fake-deterministic"
+    _post_events(client, _sound_trace(trace_id))
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/replays",
+        json={
+            "trace_id": trace_id,
+            "overrides": {"model_calls": {"span-model-s2": {"model": "fake-new"}}},
+        },
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert "sk-test-secret" not in json.dumps(resp.json())
+    result_trace = resp.json()["data"]["result_trace"]
+    detail = client.get(f"/api/v2/projects/proj-1/traces/{result_trace}")
+    assert detail.status_code == 200
+    assert "sk-test-secret" not in json.dumps(detail.json())
+    assert resp.json()["data"]["budget_projected_usd"] == 0
+    model_events = [
+        event
+        for event in detail.json()["data"]["events"]
+        if "model_request" in event or "model_response" in event
+    ]
+    assert all(event["attributes"]["new_sample"]["b"] for event in model_events)
+
+
+def test_openai_and_anthropic_fake_clients_map_responses():
+    class OpenAIClient:
+        def __init__(self, api_key: str) -> None:
+            assert api_key == "sk-openai"
+            self.chat = self
+            self.completions = self
+
+        def create(self, **_payload):
+            assert "stream" not in _payload
+            assert "stream_options" not in _payload
+            assert "max_tokens" not in _payload
+            assert _payload["max_completion_tokens"] == 8
+            return {
+                "id": "chatcmpl-test",
+                "model": "gpt-test",
+                "choices": [
+                    {"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+            }
+
+    class AnthropicClient:
+        def __init__(self, api_key: str) -> None:
+            assert api_key == "sk-anthropic"
+            self.messages = self
+
+        def create(self, **_payload):
+            assert "stream" not in _payload
+            return {
+                "id": "msg-test",
+                "model": "claude-test",
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 11, "output_tokens": 5},
+            }
+
+    request = ReplayModelRequest(
+        provider="openai",
+        model="gpt-test",
+        request={
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "max_completion_tokens": 8,
+        },
+        max_tokens=8,
+        source_span="span-sdk",
+        boundary_id="model:openai.chat",
+    )
+
+    openai_result = asyncio.run(
+        OpenAIReplayProvider(api_key="sk-openai", client_factory=OpenAIClient).execute(request)
+    )
+    anthropic_result = asyncio.run(
+        AnthropicReplayProvider(api_key="sk-anthropic", client_factory=AnthropicClient).execute(
+            request
+        )
+    )
+
+    assert openai_result.provider_response_id == "chatcmpl-test"
+    assert openai_result.tokens_in == 7
+    assert anthropic_result.provider_response_id == "msg-test"
+    assert anthropic_result.tokens_out == 5
