@@ -3,39 +3,25 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "reac
 
 import { ExperimentsPanel } from "./components/ExperimentsPanel.tsx";
 import { Inspector } from "./components/Inspector.tsx";
+import { ProfilerPanel } from "./components/ProfilerPanel.tsx";
 import { ScoreRing } from "./components/ScoreRing.tsx";
 import { TimelineCanvas } from "./components/TimelineCanvas.tsx";
 import { TraceList } from "./components/TraceList.tsx";
-import { createDiff, createReplay, getScore, getTrace, listReplays, listTraces, liveUrl } from "./lib/api.ts";
+import { createDiff, createReplay, getProfile, getScore, getTrace, listReplays, listTraces, liveUrl } from "./lib/api.ts";
 import type { ReplayCreatePayload, TlpEvent, TraceSummary } from "./lib/api-types.ts";
+import { parseRouteUrl, routeHref, type RouteState } from "./lib/routing.ts";
 import { buildTraceModel, firstNavigableTraceId, normalizeTlpEvent } from "./lib/trace-model.ts";
 import { filterTraceSummaries, summarizeTraceSummaries } from "./lib/trace-list.ts";
 import { resolveThemeMode, useUiPrefs, type ThemeMode } from "./lib/ui-store.ts";
 
-const DEFAULT_PROJECT = "proj-1";
 const THEME_OPTIONS = [
   { label: "Auto", value: "auto" },
   { label: "Dark", value: "dark" },
   { label: "Light", value: "light" },
 ] satisfies { label: string; value: ThemeMode }[];
 
-interface RouteState {
-  project: string;
-  traceId: string | null;
-  lens: "traces" | "experiments" | "live";
-  spanId: string | null;
-}
-
 function parseRoute(): RouteState {
-  const url = new URL(window.location.href);
-  const parts = url.pathname.split("/").filter(Boolean);
-  const project = parts[0] === "p" && parts[1] ? parts[1] : DEFAULT_PROJECT;
-  const lensSegment = parts[0] === "p" ? parts[2] : parts[0];
-  const traceSegment = parts[0] === "p" ? parts[3] : parts[1];
-  const lens = lensSegment === "live" ? "live" : lensSegment === "experiments" ? "experiments" : "traces";
-  const traceId =
-    (lensSegment === "traces" || lensSegment === "experiments") && traceSegment ? traceSegment : null;
-  return { project, traceId, lens, spanId: url.searchParams.get("span") };
+  return parseRouteUrl(window.location.href);
 }
 
 function useRouteState() {
@@ -48,18 +34,7 @@ function useRouteState() {
 
   const navigate = useCallback((next: Partial<RouteState>) => {
     const merged = { ...parseRoute(), ...next };
-    const path =
-      merged.lens === "live"
-        ? `/p/${merged.project}/live`
-        : merged.lens === "experiments"
-          ? `/p/${merged.project}/experiments${merged.traceId ? `/${merged.traceId}` : ""}`
-        : merged.traceId
-          ? `/p/${merged.project}/traces/${merged.traceId}`
-          : `/p/${merged.project}/traces`;
-    const params = new URLSearchParams();
-    if (merged.spanId) params.set("span", merged.spanId);
-    const href = `${path}${params.size ? `?${params.toString()}` : ""}`;
-    window.history.pushState(null, "", href);
+    window.history.pushState(null, "", routeHref(merged));
     setRoute(parseRoute());
   }, []);
   return { route, navigate };
@@ -228,6 +203,11 @@ export function App() {
     queryFn: ({ signal }) => getScore(route.project, selectedTraceId!, signal),
     enabled: selectedTraceId !== null,
   });
+  const profileQuery = useQuery({
+    queryKey: ["profile", route.project, selectedTraceId],
+    queryFn: ({ signal }) => getProfile(route.project, selectedTraceId!, signal),
+    enabled: selectedTraceId !== null && route.lens === "profiler",
+  });
   const replaysQuery = useQuery({
     queryKey: ["replays", route.project],
     queryFn: ({ signal }) => listReplays(route.project, undefined, signal),
@@ -281,11 +261,16 @@ export function App() {
         <button
           type="button"
           className={route.lens === "traces" ? "active" : ""}
-          onClick={() => navigate({ lens: "traces" })}
+          onClick={() => navigate({ lens: "traces", traceId: selectedTraceId, spanId: route.spanId })}
         >
           Timeline
         </button>
-        <button type="button" disabled>
+        <button
+          type="button"
+          className={route.lens === "profiler" ? "active" : ""}
+          onClick={() => navigate({ lens: "profiler", traceId: selectedTraceId, spanId: route.spanId })}
+          disabled={!selectedTraceId}
+        >
           Profiler
         </button>
         <button
@@ -336,7 +321,7 @@ export function App() {
           setCompareTraceId(null);
           replayMutation.reset();
           diffMutation.reset();
-          navigate({ lens: route.lens === "experiments" ? "experiments" : "traces", traceId, spanId: null });
+          navigate({ lens: route.lens === "live" ? "traces" : route.lens, traceId, spanId: null });
         }}
       />
       <main className="workspace">
@@ -384,6 +369,14 @@ export function App() {
               navigate({ lens: "experiments", traceId, spanId: null });
             }}
             onOpenDiff={openDiff}
+          />
+        ) : route.lens === "profiler" ? (
+          <ProfilerPanel
+            report={profileQuery.data?.data ?? null}
+            loading={profileQuery.isLoading}
+            error={profileQuery.error}
+            selectedSpanId={route.spanId}
+            onSelectSpan={(spanId) => navigate({ lens: "profiler", traceId: selectedTraceId, spanId })}
           />
         ) : (
           <>

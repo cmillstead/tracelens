@@ -2,6 +2,7 @@ import type {
   ApiError,
   DiffReport,
   Envelope,
+  ProfileReport,
   ReplayCreatePayload,
   ReplaySession,
   ScoreResponse,
@@ -78,6 +79,17 @@ export function getScore(
 ): Promise<Envelope<ScoreResponse>> {
   return getJson(
     `/api/v2/projects/${encodeURIComponent(project)}/traces/${encodeURIComponent(traceId)}/score`,
+    signal,
+  );
+}
+
+export function getProfile(
+  project: string,
+  traceId: string,
+  signal?: AbortSignal,
+): Promise<Envelope<ProfileReport>> {
+  return getJson(
+    `/api/v2/projects/${encodeURIComponent(project)}/traces/${encodeURIComponent(traceId)}/profile`,
     signal,
   );
 }

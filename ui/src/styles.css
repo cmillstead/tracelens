@@ -941,6 +941,186 @@ button {
   gap: 6px;
 }
 
+.profiler-panel {
+  min-width: 0;
+  overflow: auto;
+  padding: 14px;
+}
+
+.profiler-panel--empty {
+  color: var(--text-dim);
+}
+
+.profile-summary {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.profile-summary span,
+.profile-section {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-raised);
+}
+
+.profile-summary span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 10px;
+}
+
+.profile-summary strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 15px;
+}
+
+.profile-summary small,
+.profile-section header span,
+.profile-caveats,
+.profile-stack button span,
+.profile-candidates small,
+.profile-breakdown small {
+  color: var(--text-dim);
+}
+
+.profile-caveats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.profile-caveats span {
+  border: 1px solid color-mix(in srgb, var(--warning), transparent 45%);
+  border-radius: 999px;
+  padding: 3px 8px;
+}
+
+.profile-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(280px, 0.7fr);
+  gap: 12px;
+}
+
+.profile-section {
+  min-width: 0;
+  padding: 12px;
+}
+
+.profile-section--wide {
+  grid-column: 1 / -1;
+}
+
+.profile-section header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.profile-section h2 {
+  margin: 0;
+  font-size: 16px;
+  letter-spacing: 0;
+}
+
+.profile-flame,
+.profile-stack,
+.profile-candidates,
+.profile-breakdown {
+  display: grid;
+  gap: 6px;
+}
+
+.profile-flame-row {
+  display: grid;
+  grid-template-columns: 10px minmax(120px, 1.2fr) minmax(96px, 1fr) 68px 68px 64px 64px;
+  gap: 8px;
+  align-items: center;
+  min-height: 30px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  padding: 4px 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.profile-flame-row.active,
+.profile-flame-row:hover,
+.profile-stack button.active,
+.profile-stack button:hover,
+.profile-candidates button:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-overlay);
+}
+
+.profile-flame-row__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-bar {
+  display: block;
+  height: 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg);
+}
+
+.profile-bar span {
+  display: block;
+  height: 100%;
+  background: color-mix(in srgb, var(--span-model), transparent 25%);
+}
+
+.profile-stack button,
+.profile-candidates button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+  min-height: 32px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  padding: 7px 9px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.profile-stack strong,
+.profile-candidates strong,
+.profile-breakdown strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.profile-candidates button {
+  grid-template-columns: minmax(0, 1fr) 72px;
+}
+
+.profile-candidates small {
+  grid-column: 1 / -1;
+}
+
+.profile-breakdown span {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(80px, 0.7fr) 64px;
+  gap: 8px;
+  align-items: center;
+}
+
 @media (max-width: 980px) {
   .app-shell {
     grid-template-columns: 64px minmax(0, 1fr);
@@ -961,6 +1141,9 @@ button {
   }
 
   .experiments-grid,
+  .profile-grid,
+  .profile-summary,
+  .profile-flame-row,
   .diff-summary,
   .diff-ab,
   .doc-diff-grid {

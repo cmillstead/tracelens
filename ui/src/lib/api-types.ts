@@ -24,6 +24,76 @@ export interface ScoreResponse {
   checklist: (Deduction & { fix_hint: string })[];
 }
 
+export interface ProfileReport {
+  summary: {
+    duration_ms: number;
+    cost_usd: number;
+    tokens_in: number;
+    tokens_out: number;
+    span_count: number;
+    model_count: number;
+    tool_count: number;
+    retrieval_count: number;
+  };
+  flame: ProfileSpan[];
+  critical_path: {
+    span_ids: string[];
+    duration_ms: number;
+    confidence: "low" | "medium" | "high" | string;
+    caveats: string[];
+    segments: { span_id: string; duration_ms: number; self_ms: number }[];
+  };
+  parallelism: {
+    span_ids: string[];
+    projected_saved_ms: number;
+    confidence: "low" | "medium" | "high" | string;
+    reason: string;
+  }[];
+  context_growth: {
+    span_id: string;
+    boundary_id: string;
+    model: string;
+    tokens_in: number;
+    tokens_out: number;
+    total_tokens: number;
+    limit: number | null;
+    near_limit: boolean;
+  }[];
+  cost_breakdown: {
+    by_class: { key: string; cost_usd: number }[];
+    by_boundary: { key: string; cost_usd: number }[];
+  };
+  meta: {
+    algorithm_version: string;
+    confidence: "low" | "medium" | "high" | string;
+    caveats: string[];
+    counters: Record<string, number>;
+    truncation: Record<string, number>;
+    caps: Record<string, number>;
+  };
+}
+
+export interface ProfileSpan {
+  span_id: string;
+  parent_span_id: string | null;
+  name: string;
+  body_type: string;
+  span_class: string;
+  boundary_id: string;
+  actor_id: string;
+  depth: number;
+  start_ms: number;
+  end_ms: number | null;
+  duration_ms: number;
+  duration_source: "metrics" | "wall_time" | string;
+  self_ms: number;
+  cost_usd: number;
+  tokens_in: number;
+  tokens_out: number;
+  status: string;
+  effect: string;
+}
+
 export interface ReplaySession {
   id: string;
   original_trace: string;

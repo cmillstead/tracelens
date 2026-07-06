@@ -18,6 +18,7 @@ from tracelens_server.api.checklist import build_checklist
 from tracelens_server.diff.report import build_diff_report
 from tracelens_server.finalize import summary_to_public_dict
 from tracelens_server.ingest.errors import TLP_4001, TLP_4040, error_body
+from tracelens_server.lenses.profiler import build_profile_report
 from tracelens_server.replay.freeze import FreezeError, _bundle_public, freeze_trace
 from tracelens_server.replay.simulator import ReplayError, run_trace_replay
 
@@ -125,6 +126,18 @@ async def get_trace_score(project: str, trace_id: str, request: Request) -> JSON
     }
     data = {"manifest": manifest, "checklist": build_checklist(deductions)}
     return JSONResponse(content={"data": data, "cursor": None})
+
+
+@router.get("/api/v2/projects/{project}/traces/{trace_id}/profile")
+async def get_trace_profile(project: str, trace_id: str, request: Request) -> JSONResponse:
+    store = request.app.state.store
+    trace = await store.get_trace(project, trace_id)
+    if not trace["events"] and trace["summary"].get("event_count", 0) in (0, None):
+        return JSONResponse(
+            status_code=404,
+            content=error_body(TLP_4040, f"trace not found: {trace_id}"),
+        )
+    return JSONResponse(content={"data": build_profile_report(trace["events"]), "cursor": None})
 
 
 @router.post("/api/v2/projects/{project}/traces/{trace_id}/freeze")

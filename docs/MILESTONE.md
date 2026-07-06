@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S3.1 planning — Profiler lens
+**Active:** S3.2 planning — Health lens
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -25,6 +25,10 @@ S2.6 hosted-provider replay slice: persisted replay divergences/failure metadata
 fake provider, optional lazy OpenAI/Anthropic replay providers, local-only
 `~/.tracelens/secrets.toml` key hygiene, hard budget-before-call/retry enforcement,
 provider timeout/retry handling, and DiffReport replay-divergence surfacing.
+S3.1 Profiler lens: trace-level profile API/report, duration-source precedence,
+interval-union self-time, caveated observed critical path, conservative parallelism
+candidates, bounded context-growth series, cost/token breakdowns, and a minimal UI
+Profiler route/panel sharing Timeline's `?span=` selection state.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -166,6 +170,25 @@ S2.6 items (reading list: SPEC_5 §16.2/§17 + SPEC_8 error appendix):
 - [x] Re-executed model events carry `new_sample=true`; ledger-served copied
       events remain copied from recorded content with `served_from_ledger=true`
 
+S3.1 items (reading list: SPEC_5 §18-§20 + SPEC_6 §21.5-§21.7):
+- [x] `GET /api/v2/projects/{project}/traces/{trace_id}/profile` returns a
+      bounded derived ProfileReport and `TLP-4040` for missing/project-mismatched traces
+- [x] Profiler summary, flame rows, cost/token breakdowns, context-growth series,
+      critical path, parallelism candidates, and meta caveats derive only from events
+- [x] Duration uses recorded `metrics.duration_ms` first, falls back to wall time
+      with counters/caveats, and extends unterminated spans to trace end with a caveat
+- [x] Self-time uses child interval union, so overlapping children never produce
+      negative self duration
+- [x] Parallelism candidates are capped at 20, exclude WRITE/external-write spans,
+      and are presented as candidates with confidence/reasons rather than safe rewrites
+- [x] Context growth is bounded, records truncation metadata, and does not fabricate
+      context limits when model pins/metadata do not provide them
+- [x] Profiler UI route `/p/{project}/traces/{trace_id}/profile` renders summary,
+      flame/table, critical path, context growth, cost/token breakdowns, and
+      parallelism candidates
+- [x] Profiler and Timeline read/write the same `?span=` URL parameter for
+      lens-preserving selected-span deep links
+
 S2.5+ deferred:
 - Harnessed REHYDRATION: boundary interception in the child, ledger-served outputs,
   clock/rng/uuid/input streams served from the ledger (SPEC_5 §16.3 step 5 / §16.5).
@@ -178,4 +201,4 @@ S2.5+ deferred:
 - Live tool/retrieval/memory replay and full-mode branch following beyond trace-only
   model replay
 
-Next: plan S3.1 Profiler lens; S1.7 polish backlog still tracked above.
+Next: plan S3.2 Health lens; S1.7 polish backlog still tracked above.
