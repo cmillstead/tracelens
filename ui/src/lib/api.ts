@@ -2,6 +2,8 @@ import type {
   ApiError,
   DiffReport,
   Envelope,
+  HealthFinding,
+  HealthReport,
   ProfileReport,
   ReplayCreatePayload,
   ReplaySession,
@@ -90,6 +92,24 @@ export function getProfile(
 ): Promise<Envelope<ProfileReport>> {
   return getJson(
     `/api/v2/projects/${encodeURIComponent(project)}/traces/${encodeURIComponent(traceId)}/profile`,
+    signal,
+  );
+}
+
+export function getHealth(
+  project: string,
+  signal?: AbortSignal,
+): Promise<Envelope<HealthReport>> {
+  return getJson(`/api/v2/projects/${encodeURIComponent(project)}/health`, signal);
+}
+
+export function getHealthFinding(
+  project: string,
+  findingId: string,
+  signal?: AbortSignal,
+): Promise<Envelope<HealthFinding>> {
+  return getJson(
+    `/api/v2/projects/${encodeURIComponent(project)}/health/findings/${encodeURIComponent(findingId)}`,
     signal,
   );
 }

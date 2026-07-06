@@ -94,6 +94,60 @@ export interface ProfileSpan {
   effect: string;
 }
 
+export type HealthSeverity = "critical" | "warning" | "info";
+export type HealthConfidence = "possible" | "likely" | "certain" | string;
+
+export interface HealthEvidence {
+  trace_id: string;
+  span_id: string;
+  field: string;
+  value: unknown;
+  comparison?: string;
+}
+
+export interface HealthExperimentTemplate {
+  kind: string;
+  label: string;
+  payload: ReplayCreatePayload;
+}
+
+export interface HealthFinding {
+  finding_id: string;
+  rule_id: string;
+  severity: HealthSeverity;
+  confidence: HealthConfidence;
+  title: string;
+  verdict: string;
+  mechanism: string;
+  suggestion: string;
+  affected_trace_count: number;
+  affected_trace_pct: number;
+  evidence_count: number;
+  evidence: HealthEvidence[];
+  experiment_template?: HealthExperimentTemplate;
+}
+
+export interface HealthReport {
+  answer: string;
+  summary: {
+    finding_count: number;
+    affected_trace_count: number;
+    trace_count: number;
+    critical: number;
+    warning: number;
+    info: number;
+  };
+  findings: HealthFinding[];
+  meta: {
+    rules_version: number;
+    scope: string;
+    trace_cap: number;
+    truncated: boolean;
+    caveats: string[];
+    counters: Record<string, number>;
+  };
+}
+
 export interface ReplaySession {
   id: string;
   original_trace: string;
@@ -133,6 +187,8 @@ export interface ReplayCreatePayload {
   overrides?: {
     model_calls?: Record<string, { model?: string; provider?: string }>;
     memory?: Record<string, unknown>;
+    retrievals?: Record<string, unknown>;
+    routers?: Record<string, unknown>;
   };
 }
 

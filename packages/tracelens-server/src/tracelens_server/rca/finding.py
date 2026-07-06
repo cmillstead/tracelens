@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 RULES_VERSION = 1  # bump on ANY rule logic change -> invalidates RCA cache
+ROUTER_NEAR_TIE_MARGIN = 0.05
 
 
 @dataclass
@@ -20,6 +21,7 @@ class Evidence:
     fld: str
     value: Any
     comparison: str = ""  # e.g. "0.22 < threshold 0.40"
+    trace_id: str = ""
 
 
 @dataclass

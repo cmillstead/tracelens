@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S3.2 planning — Health lens
+**Active:** S3.3 planning — RCA / fix-path lens
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -29,6 +29,11 @@ S3.1 Profiler lens: trace-level profile API/report, duration-source precedence,
 interval-union self-time, caveated observed critical path, conservative parallelism
 candidates, bounded context-growth series, cost/token breakdowns, and a minimal UI
 Profiler route/panel sharing Timeline's `?span=` selection state.
+S3.2 Health lens: project-level deterministic linter over the latest 200
+non-replay traces, counts-only severity summary, consequence-first answer strip,
+bounded evidence/detail endpoints, stable finding IDs, replayable experiment
+drafts for threshold/router rules, glossary-backed UI chips, and Health rail route
+sharing Timeline trace/span deep-link state.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -189,6 +194,30 @@ S3.1 items (reading list: SPEC_5 §18-§20 + SPEC_6 §21.5-§21.7):
 - [x] Profiler and Timeline read/write the same `?span=` URL parameter for
       lens-preserving selected-span deep links
 
+S3.2 items (reading list: SPEC_5 §18 + SPEC_6 §21.7 + UX_PRINCIPLES.md):
+- [x] `GET /api/v2/projects/{project}/health` derives a bounded HealthReport
+      over the latest 200 non-replay traces and discloses replay exclusion in
+      `meta.caveats`
+- [x] `GET /api/v2/projects/{project}/health/findings/{finding_id}` recomputes
+      project-scoped findings and returns `TLP-4040` for missing IDs
+- [x] Health summary ships counts only (`finding_count`, `affected_trace_count`,
+      `trace_count`, and critical/warning/info); no V1 scalar health score
+- [x] Finding IDs hash rule version, project, rule id, and rule-specific stable
+      fingerprints; evidence is deterministically sorted, capped at 10, and
+      reports true `evidence_count`
+- [x] V1 rules cover only provable event evidence: uninstrumented I/O,
+      capture-incomplete Values, missing model pins, uncaptured streams,
+      unterminated spans, unspecified boundaries, empty retrieval threshold,
+      router near-ties using shared `ROUTER_NEAR_TIE_MARGIN`, validation retry
+      storms, and dead registered tools gated by `registry_complete=true`
+- [x] Health UI route `/p/{project}/health` renders answer strip, summary counts,
+      findings table, detail panel, bounded evidence links to Timeline, and
+      glossary-backed severity/confidence labels
+- [x] Retrieval/router findings can open a draft in Experiments without auto-running
+      replay; server-side replay gates remain authoritative
+- [x] Health, Timeline, and Experiments preserve context via shared `trace`/`span`
+      route state
+
 S2.5+ deferred:
 - Harnessed REHYDRATION: boundary interception in the child, ledger-served outputs,
   clock/rng/uuid/input streams served from the ledger (SPEC_5 §16.3 step 5 / §16.5).
@@ -201,4 +230,4 @@ S2.5+ deferred:
 - Live tool/retrieval/memory replay and full-mode branch following beyond trace-only
   model replay
 
-Next: plan S3.2 Health lens; S1.7 polish backlog still tracked above.
+Next: plan S3.3 RCA / fix-path lens; S1.7 polish backlog still tracked above.

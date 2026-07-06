@@ -2,12 +2,23 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import { ExperimentsPanel } from "./components/ExperimentsPanel.tsx";
+import { HealthPanel } from "./components/HealthPanel.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { ProfilerPanel } from "./components/ProfilerPanel.tsx";
 import { ScoreRing } from "./components/ScoreRing.tsx";
 import { TimelineCanvas } from "./components/TimelineCanvas.tsx";
 import { TraceList } from "./components/TraceList.tsx";
-import { createDiff, createReplay, getProfile, getScore, getTrace, listReplays, listTraces, liveUrl } from "./lib/api.ts";
+import {
+  createDiff,
+  createReplay,
+  getHealth,
+  getProfile,
+  getScore,
+  getTrace,
+  listReplays,
+  listTraces,
+  liveUrl,
+} from "./lib/api.ts";
 import type { ReplayCreatePayload, TlpEvent, TraceSummary } from "./lib/api-types.ts";
 import { parseRouteUrl, routeHref, type RouteState } from "./lib/routing.ts";
 import { buildTraceModel, firstNavigableTraceId, normalizeTlpEvent } from "./lib/trace-model.ts";
@@ -190,6 +201,8 @@ export function App() {
   const traces = tracesQuery.data?.data ?? [];
   const [traceFilter, setTraceFilter] = useState("");
   const [compareTraceId, setCompareTraceId] = useState<string | null>(null);
+  const [experimentDraft, setExperimentDraft] = useState<ReplayCreatePayload | null>(null);
+  const [selectedHealthFindingId, setSelectedHealthFindingId] = useState<string | null>(null);
   const visibleTraces = useMemo(() => filterTraceSummaries(traces, traceFilter), [traceFilter, traces]);
   const traceStats = useMemo(() => summarizeTraceSummaries(visibleTraces), [visibleTraces]);
   const selectedTraceId = route.traceId ?? visibleTraces[0]?.trace_id ?? (traceFilter.trim() ? null : traces[0]?.trace_id ?? null);
@@ -207,6 +220,11 @@ export function App() {
     queryKey: ["profile", route.project, selectedTraceId],
     queryFn: ({ signal }) => getProfile(route.project, selectedTraceId!, signal),
     enabled: selectedTraceId !== null && route.lens === "profiler",
+  });
+  const healthQuery = useQuery({
+    queryKey: ["health", route.project],
+    queryFn: ({ signal }) => getHealth(route.project, signal),
+    enabled: route.lens === "health",
   });
   const replaysQuery = useQuery({
     queryKey: ["replays", route.project],
@@ -285,7 +303,11 @@ export function App() {
         >
           Experiments
         </button>
-        <button type="button" disabled>
+        <button
+          type="button"
+          className={route.lens === "health" ? "active" : ""}
+          onClick={() => navigate({ lens: "health", traceId: selectedTraceId, spanId: route.spanId })}
+        >
           Health
         </button>
         <button
@@ -361,7 +383,11 @@ export function App() {
             diffLoading={diffMutation.isPending}
             diffError={diffMutation.error}
             compareTraceId={compareTraceId}
-            onRunReplay={(payload) => replayMutation.mutate(payload)}
+            draft={experimentDraft}
+            onRunReplay={(payload) => {
+              setExperimentDraft(null);
+              replayMutation.mutate(payload);
+            }}
             onSelectTrace={(traceId) => {
               setCompareTraceId(null);
               replayMutation.reset();
@@ -369,6 +395,23 @@ export function App() {
               navigate({ lens: "experiments", traceId, spanId: null });
             }}
             onOpenDiff={openDiff}
+          />
+        ) : route.lens === "health" ? (
+          <HealthPanel
+            project={route.project}
+            report={healthQuery.data?.data ?? null}
+            loading={healthQuery.isLoading}
+            error={healthQuery.error}
+            selectedFindingId={selectedHealthFindingId}
+            onSelectFinding={setSelectedHealthFindingId}
+            onSelectEvidence={(traceId, spanId) => navigate({ lens: "traces", traceId, spanId })}
+            onOpenExperimentDraft={(payload) => {
+              setExperimentDraft(payload);
+              setCompareTraceId(null);
+              replayMutation.reset();
+              diffMutation.reset();
+              navigate({ lens: "experiments", traceId: payload.trace_id, spanId: null });
+            }}
           />
         ) : route.lens === "profiler" ? (
           <ProfilerPanel

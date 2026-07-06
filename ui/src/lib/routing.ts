@@ -1,4 +1,4 @@
-export type Lens = "traces" | "profiler" | "experiments" | "live";
+export type Lens = "traces" | "profiler" | "experiments" | "health" | "live";
 
 export interface RouteState {
   project: string;
@@ -21,12 +21,16 @@ export function parseRouteUrl(href: string): RouteState {
       ? "live"
       : lensSegment === "experiments"
         ? "experiments"
-        : lensSegment === "traces" && profileSegment === "profile"
-          ? "profiler"
-          : "traces";
+        : lensSegment === "health"
+          ? "health"
+          : lensSegment === "traces" && profileSegment === "profile"
+            ? "profiler"
+            : "traces";
   const traceId =
     (lensSegment === "traces" || lensSegment === "experiments") && traceSegment
       ? traceSegment
+      : lens === "health"
+        ? url.searchParams.get("trace")
       : null;
   return { project, traceId, lens, spanId: url.searchParams.get("span") };
 }
@@ -35,6 +39,8 @@ export function routeHref(route: RouteState): string {
   const path =
     route.lens === "live"
       ? `/p/${route.project}/live`
+      : route.lens === "health"
+        ? `/p/${route.project}/health`
       : route.lens === "experiments"
         ? `/p/${route.project}/experiments${route.traceId ? `/${route.traceId}` : ""}`
         : route.lens === "profiler" && route.traceId
@@ -43,6 +49,7 @@ export function routeHref(route: RouteState): string {
             ? `/p/${route.project}/traces/${route.traceId}`
             : `/p/${route.project}/traces`;
   const params = new URLSearchParams();
+  if (route.lens === "health" && route.traceId) params.set("trace", route.traceId);
   if (route.spanId) params.set("span", route.spanId);
   return `${path}${params.size ? `?${params.toString()}` : ""}`;
 }

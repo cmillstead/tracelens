@@ -18,6 +18,7 @@ from tracelens_server.api.checklist import build_checklist
 from tracelens_server.diff.report import build_diff_report
 from tracelens_server.finalize import summary_to_public_dict
 from tracelens_server.ingest.errors import TLP_4001, TLP_4040, error_body
+from tracelens_server.lenses.health import HEALTH_TRACE_CAP, HealthTrace, build_health_report
 from tracelens_server.lenses.profiler import build_profile_report
 from tracelens_server.replay.freeze import FreezeError, _bundle_public, freeze_trace
 from tracelens_server.replay.simulator import ReplayError, run_trace_replay
@@ -138,6 +139,26 @@ async def get_trace_profile(project: str, trace_id: str, request: Request) -> JS
             content=error_body(TLP_4040, f"trace not found: {trace_id}"),
         )
     return JSONResponse(content={"data": build_profile_report(trace["events"]), "cursor": None})
+
+
+@router.get("/api/v2/projects/{project}/health")
+async def get_project_health(project: str, request: Request) -> JSONResponse:
+    report = await _project_health_report(request.app.state.store, project)
+    return JSONResponse(content={"data": report, "cursor": None})
+
+
+@router.get("/api/v2/projects/{project}/health/findings/{finding_id}")
+async def get_project_health_finding(
+    project: str, finding_id: str, request: Request
+) -> JSONResponse:
+    report = await _project_health_report(request.app.state.store, project)
+    for finding in report["findings"]:
+        if finding["finding_id"] == finding_id:
+            return JSONResponse(content={"data": finding, "cursor": None})
+    return JSONResponse(
+        status_code=404,
+        content=error_body(TLP_4040, f"health finding not found: {finding_id}"),
+    )
 
 
 @router.post("/api/v2/projects/{project}/traces/{trace_id}/freeze")
@@ -280,6 +301,37 @@ async def delete_trace(project: str, trace_id: str, request: Request) -> JSONRes
     store = request.app.state.store
     deleted = await store.delete_traces(project, [trace_id])
     return JSONResponse(content={"data": {"deleted": deleted}, "cursor": None})
+
+
+async def _project_health_report(store, project: str) -> dict:
+    traces: list[HealthTrace] = []
+    cursor: str | None = None
+    truncated = False
+    replay_excluded = 0
+    while len(traces) < HEALTH_TRACE_CAP:
+        page = await store.list_traces(project, filter={}, cursor=cursor, limit=HEALTH_TRACE_CAP)
+        cursor = page["cursor"]
+        if not page["items"]:
+            break
+        for row in page["items"]:
+            summary = summary_to_public_dict(row)
+            if summary.get("replay_of"):
+                replay_excluded += 1
+                continue
+            events = await store.get_events(project, summary["trace_id"])
+            traces.append(HealthTrace(summary=summary, events=events))
+            if len(traces) >= HEALTH_TRACE_CAP:
+                truncated = bool(cursor)
+                break
+        if cursor is None:
+            break
+    return build_health_report(
+        project,
+        traces,
+        truncated=truncated,
+        replay_traces_excluded=replay_excluded,
+        trace_cap=HEALTH_TRACE_CAP,
+    )
 
 
 @router.get("/api/v2/meta")

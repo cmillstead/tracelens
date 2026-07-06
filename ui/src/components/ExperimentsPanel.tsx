@@ -23,6 +23,7 @@ interface ExperimentsPanelProps {
   diffLoading: boolean;
   diffError: Error | null;
   compareTraceId: string | null;
+  draft: ReplayCreatePayload | null;
   onRunReplay: (payload: ReplayCreatePayload) => void;
   onSelectTrace: (traceId: string) => void;
   onOpenDiff: (traceA: string, traceB: string) => void;
@@ -41,6 +42,7 @@ export function ExperimentsPanel({
   diffLoading,
   diffError,
   compareTraceId,
+  draft,
   onRunReplay,
   onSelectTrace,
   onOpenDiff,
@@ -98,6 +100,24 @@ export function ExperimentsPanel({
           </header>
           {selectedTrace ? (
             <>
+              {draft && draft.trace_id === selectedTrace.trace_id ? (
+                <div className="experiment-draft">
+                  <strong>Draft from Health</strong>
+                  <span>
+                    Review before running. If the source trace is not replayable, the API returns
+                    TLP-4031 and nothing runs.
+                  </span>
+                  <code>{JSON.stringify(draft.overrides ?? {}, null, 2)}</code>
+                  <button
+                    type="button"
+                    className="primary-action"
+                    disabled={replayPending}
+                    onClick={() => onRunReplay(draft)}
+                  >
+                    {replayPending ? "Running" : "Run draft"}
+                  </button>
+                </div>
+              ) : null}
               <div className="replay-card__fields">
                 <label>
                   <span>Model override</span>
