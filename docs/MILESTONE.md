@@ -115,6 +115,12 @@ S2.4 items (reading list: SPEC_5 §17 + SPEC_6 §21.8):
       and project scoping
 
 S2.5+ deferred:
+- Harnessed REHYDRATION: boundary interception in the child, ledger-served outputs,
+  clock/rng/uuid/input streams served from the ledger (SPEC_5 §16.3 step 5 / §16.5).
+  Current S2.3 verify is deterministic re-execution comparison — honest for the
+  committed fixtures, NOT yet the spec's ledger-served contract (REVIEW_LOG A1).
+- SDK auto-spool under TRACELENS_SANDBOX=1 (arbitrary apps under harness without
+  manual FileTransport wiring)
 - Real hosted-provider replay clients beyond the fake/local provider interface
 - Diff UI, divergence report UX, and replay-session operational polish
 

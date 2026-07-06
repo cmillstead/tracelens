@@ -46,3 +46,23 @@ Packet: SPEC_3/4/6/7 + drift audit against implementation. Verdicts:
 | M5 | Explain = LLM egress path; viewers can trigger it | **Accept** | A-R2.4: external explain providers require org approval; permission `explain_external` distinct from read; local providers exempt; compaction respects project redaction rules |
 | Minor | UI/API JSON casing drift (snake_case vs lowerCamel) | **Accept** | **[DECISION R2]** proto3-JSON with preserved (snake_case) field names is THE dialect everywhere: API, spool, golden, UI types. UI files fixed |
 | One change | Conformance tests at package boundaries | **Accept in spirit** | Conformance tests added with each fix; generated TS types remain S3.4 |
+
+## A1 — S2.3 diff audit (planner session, 2026-07-05)
+
+Commit 230ba81 "enforce sandbox verification gate": **APPROVED**. All four plan-review
+amendments implemented WITH proving tests (isolated env/secret-leak, timeout-not-
+divergence, never-expire gate test, first-divergence-with-file:line). Gate errors at
+collection if fixtures/sidecar missing — cannot silently re-skip. No-blob-ref guard
+and deterministic GOLDEN_CREATED_AT are good craftsmanship.
+
+Findings (required follow-ups, recorded in MILESTONE):
+1. SEMANTIC GAP: implemented verify = deterministic re-execution comparison; SPEC_5
+   §16.5 verify = ledger-served rehydration (boundary interception, streams served
+   from ledger). Equivalent ONLY for self-contained deterministic entrypoints (the
+   current demos). Entrypoints using tracelens.now()/random()/uuid4() or live tools
+   cannot verify yet. Honest for today's fixtures; not yet the spec's contract.
+2. LOST TRACKING ITEM: "harnessed rehydration + boundary interception" was dropped
+   from the deferred list without being implemented. Restored below. This is the
+   exact drift the "do NOT lose" convention exists to catch.
+3. FOLLOW-UP: SDK should auto-spool when TRACELENS_SANDBOX=1 so arbitrary apps run
+   under the harness without manual FileTransport wiring (demos currently hand-wire).
