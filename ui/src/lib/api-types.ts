@@ -24,6 +24,90 @@ export interface ScoreResponse {
   checklist: (Deduction & { fix_hint: string })[];
 }
 
+export interface ReplaySession {
+  id: string;
+  original_trace: string;
+  overrides: string;
+  mode: string;
+  status: string;
+  result_trace: string | null;
+  cost_usd: number;
+  started_by: string | null;
+  created_at: string;
+  summary?: TraceSummary;
+  divergences?: unknown[];
+}
+
+export interface ReplayCreatePayload {
+  trace_id: string;
+  mode?: "trace";
+  max_cost_usd?: number;
+  overrides?: {
+    model_calls?: Record<string, { model?: string; provider?: string }>;
+    memory?: Record<string, unknown>;
+  };
+}
+
+export type DiffChangeType = "text_diff" | "doc_set_diff" | "json_diff" | "numeric" | "value";
+
+export interface DiffFieldChange {
+  field: string;
+  type: DiffChangeType;
+  a?: unknown;
+  b?: unknown;
+  diff?: string;
+  diff_truncated?: boolean;
+  json_patch?: {
+    ops: Record<string, unknown>[];
+    truncated: boolean;
+    ops_total: number;
+    ops_inlined: number;
+    ops_ref_only: number;
+    ops_omitted?: number;
+    bytes_used: number;
+  };
+  added_docs?: unknown[];
+  removed_docs?: unknown[];
+  score_changes?: Record<string, unknown>[];
+}
+
+export interface DiffSpan {
+  kind: "matched" | "added" | "removed";
+  a_span_id: string | null;
+  b_span_id: string | null;
+  a_event_ids: string[];
+  b_event_ids: string[];
+  changes: DiffFieldChange[];
+}
+
+export interface DiffReport {
+  summary: {
+    trace_a: string;
+    trace_b: string;
+    cost_usd: DeltaValue;
+    duration_ms: DeltaValue;
+    tokens: { in: DeltaValue; out: DeltaValue };
+    status: { a: string | null; b: string | null };
+    score: DeltaValue;
+    models_changed: { span: string | null; a: unknown; b: unknown }[];
+    spans: { matched: number; added: number; removed: number; changed: number };
+  };
+  spans: DiffSpan[];
+  divergences: unknown[];
+  meta: {
+    alignment_mode: "source_span" | "lcs";
+    caps: Record<string, number>;
+    truncation: Record<string, number>;
+    full_payloads: string;
+  };
+}
+
+export interface DeltaValue {
+  a: number | null;
+  b: number | null;
+  delta: number | null;
+}
+
 /** proto3-JSON event envelope, preserved-field-name (snake_case) dialect per
  * [DECISION R2]: the server (tracelens_server.api.router._event_to_json) uses
  * `MessageToDict(event, preserving_proto_field_name=True)`, which emits the

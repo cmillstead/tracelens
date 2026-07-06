@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S2.5 — Experiments lens UI mirror of server replay gates
+**Active:** S2.6 — Hosted-provider replay clients and replay divergence persistence
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -17,7 +17,9 @@ new-sample execution. S2.3 harnessed sandbox verification: signed non-expiring
 golden `.esb` fixtures, sidecar entrypoints, isolated subprocess execution, and an
 unskipped `make verify-gate`. S2.4 reviewed backend DiffReport engine: bounded
 typed diffs, source-span replay alignment, LCS arbitrary-trace alignment, relative
-digest/ref payload descriptors, and API-shape tests; UI remains S2.5+.
+digest/ref payload descriptors, and API-shape tests. S2.5 Experiments lens UI:
+score-gate mirroring, trace-mode replay launcher, ultimate-ancestor experiment tree,
+replay-session labels, and minimal bounded DiffViewer.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -118,6 +120,25 @@ S2.4 items (reading list: SPEC_5 §17 + SPEC_6 §21.8):
       alignment, reverse replay pairs, JSON caps, doc-set diffs, text diffs, and
       relative refs
 
+S2.5 items (reading list: SPEC_6 §21.6/§21.8 + SPEC_5 §16.6/§17):
+- [x] UI API contract adds replay create/get/list helpers and DiffReport types for
+      the existing `/api/v2/projects/{project}/replays` and `/diff` endpoints
+- [x] Experiments rail route is enabled and preserves selected trace context from Timeline
+- [x] Replay controls mirror server score gates without reimplementing policy:
+      score unknown says "score pending — server will decide"; 60–89 shows the
+      state-sensitive-divergence warning chip; `TLP-4031` remains surfaced from the API
+- [x] Minimal replay launcher supports trace mode, max-cost budget, and model override
+      payloads that match the S2.2 simulator contract; `TLP-4220` and budget aborts are
+      rendered as API errors
+- [x] Experiment tree groups traces by the ultimate `replay_of` ancestor, including
+      replay-of-replay chains, and labels replay session state/result traces
+- [x] Minimal real DiffViewer consumes bounded S2.4 DiffReport responses: summary
+      delta cards, aligned span list, per-field changes, plain unified text diffs,
+      JSON op descriptors, doc-set add/remove/score changes, numeric deltas, and
+      digest/ref-safe value descriptors
+- [x] UI core tests cover replay gate states, ultimate-ancestor experiment tree
+      grouping, and DiffReport delta helper behavior
+
 S2.5+ deferred:
 - Harnessed REHYDRATION: boundary interception in the child, ledger-served outputs,
   clock/rng/uuid/input streams served from the ledger (SPEC_5 §16.3 step 5 / §16.5).
@@ -130,5 +151,5 @@ S2.5+ deferred:
 - Full Diff UI polish, DivergenceView, and replay-session operational polish beyond
   the minimal S2.5 DiffViewer
 
-Next: S2.5 Experiments lens UI controls that mirror server-side score-band enforcement;
-S1.7 polish backlog still tracked above.
+Next: S2.6 hosted-provider replay clients, replay divergence persistence, and
+provider-key/budget hygiene; S1.7 polish backlog still tracked above.

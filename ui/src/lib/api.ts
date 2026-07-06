@@ -1,19 +1,59 @@
-import type { Envelope, ScoreResponse, TlpEvent, TraceSummary } from "./api-types.ts";
+import type {
+  ApiError,
+  DiffReport,
+  Envelope,
+  ReplayCreatePayload,
+  ReplaySession,
+  ScoreResponse,
+  TlpEvent,
+  TraceSummary,
+} from "./api-types.ts";
 
 export interface TraceDetail {
   summary: TraceSummary;
   events: TlpEvent[];
 }
 
+export class ApiRequestError extends Error {
+  code: string;
+  status: number;
+
+  constructor(message: string, code: string, status: number) {
+    super(message);
+    this.name = "ApiRequestError";
+    this.code = code;
+    this.status = status;
+  }
+}
+
 async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, { signal, headers: { Accept: "application/json" } });
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
-    const message =
-      payload?.error?.message ?? `TraceLens API returned HTTP ${response.status}`;
-    throw new Error(message);
+    throw apiError(payload, response.status);
   }
   return payload as T;
+}
+
+async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    signal,
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw apiError(payload, response.status);
+  }
+  return payload as T;
+}
+
+function apiError(payload: unknown, status: number): ApiRequestError {
+  const apiPayload = payload as Partial<ApiError> | null;
+  const code = apiPayload?.error?.code ?? `HTTP-${status}`;
+  const message = apiPayload?.error?.message ?? `TraceLens API returned HTTP ${status}`;
+  return new ApiRequestError(message, code, status);
 }
 
 export function listTraces(project: string, signal?: AbortSignal): Promise<Envelope<TraceSummary[]>> {
@@ -38,6 +78,48 @@ export function getScore(
 ): Promise<Envelope<ScoreResponse>> {
   return getJson(
     `/api/v2/projects/${encodeURIComponent(project)}/traces/${encodeURIComponent(traceId)}/score`,
+    signal,
+  );
+}
+
+export function listReplays(
+  project: string,
+  traceId?: string,
+  signal?: AbortSignal,
+): Promise<Envelope<ReplaySession[]>> {
+  const params = traceId ? `?trace_id=${encodeURIComponent(traceId)}` : "";
+  return getJson(`/api/v2/projects/${encodeURIComponent(project)}/replays${params}`, signal);
+}
+
+export function getReplay(
+  project: string,
+  replayId: string,
+  signal?: AbortSignal,
+): Promise<Envelope<ReplaySession>> {
+  // S2.6 will poll detail rows for hosted-provider replay progress.
+  return getJson(
+    `/api/v2/projects/${encodeURIComponent(project)}/replays/${encodeURIComponent(replayId)}`,
+    signal,
+  );
+}
+
+export function createReplay(
+  project: string,
+  payload: ReplayCreatePayload,
+  signal?: AbortSignal,
+): Promise<Envelope<ReplaySession>> {
+  return postJson(`/api/v2/projects/${encodeURIComponent(project)}/replays`, payload, signal);
+}
+
+export function createDiff(
+  project: string,
+  traceA: string,
+  traceB: string,
+  signal?: AbortSignal,
+): Promise<Envelope<DiffReport>> {
+  return postJson(
+    `/api/v2/projects/${encodeURIComponent(project)}/diff`,
+    { trace_a: traceA, trace_b: traceB },
     signal,
   );
 }

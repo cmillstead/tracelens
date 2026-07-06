@@ -1,12 +1,13 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
+import { ExperimentsPanel } from "./components/ExperimentsPanel.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { ScoreRing } from "./components/ScoreRing.tsx";
 import { TimelineCanvas } from "./components/TimelineCanvas.tsx";
 import { TraceList } from "./components/TraceList.tsx";
-import { getScore, getTrace, listTraces, liveUrl } from "./lib/api.ts";
-import type { TlpEvent, TraceSummary } from "./lib/api-types.ts";
+import { createDiff, createReplay, getScore, getTrace, listReplays, listTraces, liveUrl } from "./lib/api.ts";
+import type { ReplayCreatePayload, TlpEvent, TraceSummary } from "./lib/api-types.ts";
 import { buildTraceModel, firstNavigableTraceId, normalizeTlpEvent } from "./lib/trace-model.ts";
 import { filterTraceSummaries, summarizeTraceSummaries } from "./lib/trace-list.ts";
 import { resolveThemeMode, useUiPrefs, type ThemeMode } from "./lib/ui-store.ts";
@@ -21,7 +22,7 @@ const THEME_OPTIONS = [
 interface RouteState {
   project: string;
   traceId: string | null;
-  lens: "traces" | "live";
+  lens: "traces" | "experiments" | "live";
   spanId: string | null;
 }
 
@@ -29,8 +30,11 @@ function parseRoute(): RouteState {
   const url = new URL(window.location.href);
   const parts = url.pathname.split("/").filter(Boolean);
   const project = parts[0] === "p" && parts[1] ? parts[1] : DEFAULT_PROJECT;
-  const lens = parts.includes("live") ? "live" : "traces";
-  const traceId = parts[2] === "traces" && parts[3] ? parts[3] : null;
+  const lensSegment = parts[0] === "p" ? parts[2] : parts[0];
+  const traceSegment = parts[0] === "p" ? parts[3] : parts[1];
+  const lens = lensSegment === "live" ? "live" : lensSegment === "experiments" ? "experiments" : "traces";
+  const traceId =
+    (lensSegment === "traces" || lensSegment === "experiments") && traceSegment ? traceSegment : null;
   return { project, traceId, lens, spanId: url.searchParams.get("span") };
 }
 
@@ -47,6 +51,8 @@ function useRouteState() {
     const path =
       merged.lens === "live"
         ? `/p/${merged.project}/live`
+        : merged.lens === "experiments"
+          ? `/p/${merged.project}/experiments${merged.traceId ? `/${merged.traceId}` : ""}`
         : merged.traceId
           ? `/p/${merged.project}/traces/${merged.traceId}`
           : `/p/${merged.project}/traces`;
@@ -185,6 +191,7 @@ function LivePanel({ frames, connected }: { frames: unknown[]; connected: boolea
 
 export function App() {
   const { route, navigate } = useRouteState();
+  const queryClient = useQueryClient();
   const theme = useUiPrefs((state) => state.theme);
   const setTheme = useUiPrefs((state) => state.setTheme);
   const prefersLight = usePrefersLight();
@@ -207,6 +214,7 @@ export function App() {
 
   const traces = tracesQuery.data?.data ?? [];
   const [traceFilter, setTraceFilter] = useState("");
+  const [compareTraceId, setCompareTraceId] = useState<string | null>(null);
   const visibleTraces = useMemo(() => filterTraceSummaries(traces, traceFilter), [traceFilter, traces]);
   const traceStats = useMemo(() => summarizeTraceSummaries(visibleTraces), [visibleTraces]);
   const selectedTraceId = route.traceId ?? visibleTraces[0]?.trace_id ?? (traceFilter.trim() ? null : traces[0]?.trace_id ?? null);
@@ -220,6 +228,29 @@ export function App() {
     queryFn: ({ signal }) => getScore(route.project, selectedTraceId!, signal),
     enabled: selectedTraceId !== null,
   });
+  const replaysQuery = useQuery({
+    queryKey: ["replays", route.project],
+    queryFn: ({ signal }) => listReplays(route.project, undefined, signal),
+    enabled: route.lens === "experiments",
+  });
+  const diffMutation = useMutation({
+    mutationFn: ({ traceA, traceB }: { traceA: string; traceB: string }) =>
+      createDiff(route.project, traceA, traceB),
+  });
+  const replayMutation = useMutation({
+    mutationFn: (payload: ReplayCreatePayload) => createReplay(route.project, payload),
+    onSuccess: (response) => {
+      queryClient.invalidateQueries({ queryKey: ["traces", route.project] });
+      queryClient.invalidateQueries({ queryKey: ["replays", route.project] });
+      if (response.data.result_trace) {
+        setCompareTraceId(response.data.result_trace);
+        diffMutation.mutate({
+          traceA: response.data.original_trace,
+          traceB: response.data.result_trace,
+        });
+      }
+    },
+  });
 
   const trace = detailQuery.data?.data.summary ?? traces.find((item) => item.trace_id === selectedTraceId) ?? null;
   const events = detailQuery.data?.data.events ?? [];
@@ -228,6 +259,12 @@ export function App() {
   const selectedSpan = route.spanId
     ? model.rows.find((span) => span.spanId === route.spanId) ?? model.rows[0] ?? null
     : model.rows[0] ?? null;
+
+  const openDiff = useCallback((traceA: string, traceB: string) => {
+    setCompareTraceId(traceB);
+    diffMutation.mutate({ traceA, traceB });
+    navigate({ lens: "experiments", traceId: traceA, spanId: null });
+  }, [diffMutation.mutate, navigate]);
 
   if (tracesQuery.isError) {
     return <ErrorState title="Could not load traces" message={errorMessage(tracesQuery.error)} />;
@@ -251,7 +288,16 @@ export function App() {
         <button type="button" disabled>
           Profiler
         </button>
-        <button type="button" disabled>
+        <button
+          type="button"
+          className={route.lens === "experiments" ? "active" : ""}
+          onClick={() => {
+            setCompareTraceId(null);
+            replayMutation.reset();
+            diffMutation.reset();
+            navigate({ lens: "experiments", traceId: selectedTraceId, spanId: null });
+          }}
+        >
           Experiments
         </button>
         <button type="button" disabled>
@@ -286,7 +332,12 @@ export function App() {
         stats={traceStats}
         selectedTraceId={selectedTraceId}
         onFilterChange={setTraceFilter}
-        onSelect={(traceId) => navigate({ lens: "traces", traceId, spanId: null })}
+        onSelect={(traceId) => {
+          setCompareTraceId(null);
+          replayMutation.reset();
+          diffMutation.reset();
+          navigate({ lens: route.lens === "experiments" ? "experiments" : "traces", traceId, spanId: null });
+        }}
       />
       <main className="workspace">
         <header className="trace-header">
@@ -311,6 +362,29 @@ export function App() {
         </header>
         {route.lens === "live" ? (
           <LivePanel frames={frames} connected={connected} />
+        ) : route.lens === "experiments" ? (
+          <ExperimentsPanel
+            project={route.project}
+            traces={traces}
+            selectedTrace={trace}
+            score={scoreQuery.data?.data ?? null}
+            scoreLoading={scoreQuery.isLoading}
+            replays={replaysQuery.data?.data ?? []}
+            replayPending={replayMutation.isPending}
+            replayError={replayMutation.error}
+            diffReport={diffMutation.data?.data ?? null}
+            diffLoading={diffMutation.isPending}
+            diffError={diffMutation.error}
+            compareTraceId={compareTraceId}
+            onRunReplay={(payload) => replayMutation.mutate(payload)}
+            onSelectTrace={(traceId) => {
+              setCompareTraceId(null);
+              replayMutation.reset();
+              diffMutation.reset();
+              navigate({ lens: "experiments", traceId, spanId: null });
+            }}
+            onOpenDiff={openDiff}
+          />
         ) : (
           <>
             {detailQuery.isError ? (
