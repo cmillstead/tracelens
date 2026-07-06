@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S2.4 — bounded DiffReport API shape (UI deferred)
+**Active:** S2.5 — Experiments lens UI mirror of server replay gates
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -15,7 +15,9 @@ index, checkpoint/blob closure checks, local bundle storage/API/CLI, and trace-o
 replay through normal ingest/finalization with score gates and fake/local model
 new-sample execution. S2.3 harnessed sandbox verification: signed non-expiring
 golden `.esb` fixtures, sidecar entrypoints, isolated subprocess execution, and an
-unskipped `make verify-gate`.
+unskipped `make verify-gate`. S2.4 reviewed backend DiffReport engine: bounded
+typed diffs, source-span replay alignment, LCS arbitrary-trace alignment, relative
+digest/ref payload descriptors, and API-shape tests; UI remains S2.5+.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -101,7 +103,22 @@ S2.3 items (reading list: SPEC_5 §16.3/§16.5 + SPEC_7 §27):
 - [x] `examples/golden/verify.json` sidecar holds golden entrypoint metadata; no proto
       field was added for developer entrypoints
 
-S2.4+ deferred:
+S2.4 items (reading list: SPEC_5 §17 + SPEC_6 §21.8):
+- [x] `POST /api/v2/projects/{project}/diff` returns a bounded DiffReport envelope
+- [x] Replay pairs align by `replay.source_span`; arbitrary pairs use ordered LCS over
+      `(boundary_id|body_type, name)` with 256-character payload-summary Levenshtein
+      tiebreaks for ambiguous duplicate spans
+- [x] Typed changes cover `text_diff`, descriptive bounded `json_diff`, `doc_set_diff`,
+      `numeric`, and digest/ref-safe `value`
+- [x] JSON patch values inline at `<=4096` bytes, ref-only above that, and switch to
+      ref-only after a 64 KiB per-field budget
+- [x] Diff refs are relative project-scoped event/blob paths only; response `meta`
+      reports alignment mode, caps, and truncation counters
+- [x] API tests cover validation, project scope, identity diffs, replay/source
+      alignment, reverse replay pairs, JSON caps, doc-set diffs, text diffs, and
+      relative refs
+
+S2.5+ deferred:
 - Harnessed REHYDRATION: boundary interception in the child, ledger-served outputs,
   clock/rng/uuid/input streams served from the ledger (SPEC_5 §16.3 step 5 / §16.5).
   Current S2.3 verify is deterministic re-execution comparison — honest for the
@@ -109,7 +126,9 @@ S2.4+ deferred:
 - SDK auto-spool under TRACELENS_SANDBOX=1 (arbitrary apps under harness without
   manual FileTransport wiring)
 - Real hosted-provider replay clients beyond the fake/local provider interface
-- Diff UI, divergence report UX, and replay-session operational polish
+- Persist trace-only replay divergences into `replay_sessions`
+- Full Diff UI polish, DivergenceView, and replay-session operational polish beyond
+  the minimal S2.5 DiffViewer
 
-Next: S2.4 bounded DiffReport API responses with digest/ref payload caps and API-shape tests;
+Next: S2.5 Experiments lens UI controls that mirror server-side score-band enforcement;
 S1.7 polish backlog still tracked above.
