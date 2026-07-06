@@ -15,9 +15,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from google.protobuf.json_format import MessageToDict
 
 from tracelens_server.api.checklist import build_checklist
-from tracelens_server.diff.report import build_diff_report
 from tracelens_server.finalize import summary_to_public_dict
-from tracelens_server.ingest.errors import TLP_4001, TLP_4040, error_body
+from tracelens_server.ingest.errors import TLP_4040, error_body
 from tracelens_server.replay.freeze import FreezeError, _bundle_public, freeze_trace
 from tracelens_server.replay.simulator import ReplayError, run_trace_replay
 
@@ -235,32 +234,6 @@ async def list_replays(project: str, request: Request, trace_id: str | None = No
     return JSONResponse(content={"data": rows, "cursor": None})
 
 
-@router.post("/api/v2/projects/{project}/diff")
-async def diff_traces(project: str, request: Request) -> JSONResponse:
-    payload = await _request_json_object(request)
-    trace_a = str(payload.get("trace_a") or "")
-    trace_b = str(payload.get("trace_b") or "")
-    if not trace_a or not trace_b:
-        return JSONResponse(
-            status_code=400,
-            content=error_body(TLP_4001, "diff requires trace_a and trace_b"),
-        )
-    store = request.app.state.store
-    for trace_id in (trace_a, trace_b):
-        if not await _trace_exists_for_project(store, project, trace_id):
-            return JSONResponse(
-                status_code=404,
-                content=error_body(TLP_4040, f"trace not found: {trace_id}"),
-            )
-    report = await build_diff_report(
-        store=store,
-        project=project,
-        trace_a=trace_a,
-        trace_b=trace_b,
-    )
-    return JSONResponse(content={"data": report, "cursor": None})
-
-
 @router.delete("/api/v2/projects/{project}/traces/{trace_id}")
 async def delete_trace(project: str, trace_id: str, request: Request) -> JSONResponse:
     store = request.app.state.store
@@ -278,6 +251,6 @@ async def get_meta(request: Request) -> JSONResponse:
         "version": version,
         "storage_backend": "sqlite",
         "tier": "oss-local",
-        "flags": {"tql": False, "replay": True, "diff": True, "cloud": False},
+        "flags": {"tql": False, "replay": True, "cloud": False},
     }
     return JSONResponse(content={"data": data, "cursor": None})
