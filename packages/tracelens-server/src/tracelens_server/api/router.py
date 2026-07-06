@@ -257,6 +257,7 @@ async def diff_traces(project: str, request: Request) -> JSONResponse:
         project=project,
         trace_a=trace_a,
         trace_b=trace_b,
+        blob_store=request.app.state.blob_store,
     )
     return JSONResponse(content={"data": report, "cursor": None})
 

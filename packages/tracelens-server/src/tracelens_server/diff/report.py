@@ -7,8 +7,11 @@ bounded previews, digest metadata, and relative project-scoped refs.
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import json
+import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -25,6 +28,12 @@ JSON_OP_INLINE_CAP_BYTES = 4096
 JSON_PATCH_BUDGET_BYTES = 65536
 LEVENSHTEIN_SUMMARY_CAP_CHARS = 256
 TEXT_DIFF_BUDGET_BYTES = 65536
+JSON_BLOB_PARSE_CAP_BYTES = 4 * 1024 * 1024
+JSON_BLOB_LOAD_BUDGET_BYTES = 64 * 1024 * 1024
+JSON_BLOB_LOAD_CONCURRENCY = 8
+_JSON_NOT_AVAILABLE = object()
+_JSON_BLOB_LOAD_FAILED = object()
+_logger = logging.getLogger(__name__)
 
 ChangeType = Literal["text_diff", "doc_set_diff", "json_diff", "numeric", "value"]
 AlignmentMode = Literal["source_span", "lcs"]
@@ -73,6 +82,7 @@ class _MetaCounters:
     blob_previews_truncated: int = 0
     json_fields_truncated: int = 0
     json_ops_ref_only: int = 0
+    json_blobs_skipped: int = 0
     text_diffs_truncated: int = 0
 
     def as_dict(self) -> dict[str, int]:
@@ -81,6 +91,7 @@ class _MetaCounters:
             "blob_previews": self.blob_previews_truncated,
             "json_fields": self.json_fields_truncated,
             "json_ops_ref_only": self.json_ops_ref_only,
+            "json_blobs_skipped": self.json_blobs_skipped,
             "text_diffs": self.text_diffs_truncated,
         }
 
@@ -91,21 +102,53 @@ async def build_diff_report(
     project: str,
     trace_a: str,
     trace_b: str,
+    blob_store: Any | None = None,
 ) -> dict[str, Any]:
     """Build a bounded, UI-facing DiffReport for two traces in one project."""
 
     left = await store.get_trace(project, trace_a)
     right = await store.get_trace(project, trace_b)
+    counters = _MetaCounters()
+    json_blobs = await _load_json_blobs(blob_store, left["events"] + right["events"], counters)
+    return await asyncio.to_thread(
+        _build_diff_report_sync,
+        project,
+        trace_a,
+        trace_b,
+        left,
+        right,
+        json_blobs,
+        counters,
+    )
+
+
+def _build_diff_report_sync(
+    project: str,
+    trace_a: str,
+    trace_b: str,
+    left: dict[str, Any],
+    right: dict[str, Any],
+    json_blobs: dict[str, Any],
+    counters: _MetaCounters,
+) -> dict[str, Any]:
     a_events: list[tlp_pb2.Event] = left["events"]
     b_events: list[tlp_pb2.Event] = right["events"]
     left_summary = summary_to_public_dict(left["summary"])
     right_summary = summary_to_public_dict(right["summary"])
-    counters = _MetaCounters()
 
     a_spans = _span_records(a_events)
     b_spans = _span_records(b_events)
-    paired, alignment_mode = _align(a_spans, b_spans, trace_a=trace_a, trace_b=trace_b)
-    spans = [_span_diff(project, trace_a, trace_b, a, b, kind, counters) for kind, a, b in paired]
+    paired, alignment_mode = _align(
+        a_spans,
+        b_spans,
+        trace_a=trace_a,
+        trace_b=trace_b,
+        json_blobs=json_blobs,
+    )
+    spans = [
+        _span_diff(project, trace_a, trace_b, a, b, kind, counters, json_blobs)
+        for kind, a, b in paired
+    ]
     changed = sum(1 for span in spans if span["kind"] == "matched" and span["changes"])
     summary = {
         "trace_a": trace_a,
@@ -155,11 +198,133 @@ async def build_diff_report(
                 "json_patch_budget_bytes": JSON_PATCH_BUDGET_BYTES,
                 "levenshtein_summary_chars": LEVENSHTEIN_SUMMARY_CAP_CHARS,
                 "text_diff_budget_bytes": TEXT_DIFF_BUDGET_BYTES,
+                "json_blob_parse_bytes": JSON_BLOB_PARSE_CAP_BYTES,
+                "json_blob_load_budget_bytes": JSON_BLOB_LOAD_BUDGET_BYTES,
+                "json_blob_load_concurrency": JSON_BLOB_LOAD_CONCURRENCY,
             },
             "truncation": counters.as_dict(),
             "full_payloads": "fetch via relative event_ref or blob_ref urls",
         },
     }
+
+
+async def _load_json_blobs(
+    blob_store: Any | None,
+    events: list[tlp_pb2.Event],
+    counters: _MetaCounters,
+    *,
+    parse_cap_bytes: int = JSON_BLOB_PARSE_CAP_BYTES,
+    load_budget_bytes: int = JSON_BLOB_LOAD_BUDGET_BYTES,
+    load_concurrency: int = JSON_BLOB_LOAD_CONCURRENCY,
+) -> dict[str, Any]:
+    if blob_store is None:
+        return {}
+    budgeted_bytes = 0
+    candidates: list[tuple[str, bytes]] = []
+    seen: set[str] = set()
+    for event in events:
+        body_case = event.WhichOneof("body")
+        if body_case is None:
+            continue
+        for value in _body_values(getattr(event, body_case)):
+            if not value.media_type.startswith("application/json"):
+                continue
+            if value.WhichOneof("repr") != "blob":
+                continue
+            digest = value.digest or value.blob.digest
+            if not digest:
+                continue
+            digest_hex = digest.hex()
+            if digest_hex in seen:
+                continue
+            seen.add(digest_hex)
+            size_for_budget = int(value.size_bytes or value.blob.size_bytes) or (
+                parse_cap_bytes + 1
+            )
+            if (
+                size_for_budget > parse_cap_bytes
+                or budgeted_bytes + size_for_budget > load_budget_bytes
+            ):
+                counters.json_blobs_skipped += 1
+                continue
+            budgeted_bytes += size_for_budget
+            candidates.append((digest_hex, digest))
+
+    semaphore = asyncio.Semaphore(load_concurrency)
+    actual_bytes_loaded = 0
+    actual_budget_lock = asyncio.Lock()
+
+    async def _reserve_actual_bytes(size: int) -> bool:
+        nonlocal actual_bytes_loaded
+        async with actual_budget_lock:
+            if actual_bytes_loaded + size > load_budget_bytes:
+                return False
+            actual_bytes_loaded += size
+            return True
+
+    async def _load_one(digest_hex: str, digest: bytes) -> tuple[str, Any | None]:
+        async with semaphore:
+            return digest_hex, await _read_json_blob(
+                blob_store,
+                digest,
+                parse_cap_bytes=parse_cap_bytes,
+                reserve_bytes=_reserve_actual_bytes,
+            )
+
+    loaded: dict[str, Any] = {}
+    results = await asyncio.gather(
+        *(_load_one(digest_hex, digest) for digest_hex, digest in candidates)
+    )
+    for digest_hex, payload in results:
+        if payload is _JSON_BLOB_LOAD_FAILED:
+            counters.json_blobs_skipped += 1
+            continue
+        loaded[digest_hex] = payload
+    return loaded
+
+
+async def _read_json_blob(
+    blob_store: Any,
+    digest: bytes,
+    *,
+    parse_cap_bytes: int = JSON_BLOB_PARSE_CAP_BYTES,
+    reserve_bytes: Callable[[int], Awaitable[bool]] | None = None,
+) -> Any:
+    try:
+        stream = await blob_store.get(digest)
+        chunks: list[bytes] = []
+        total = 0
+        try:
+            async for chunk in stream:
+                chunk_size = len(chunk)
+                total += chunk_size
+                if total > parse_cap_bytes:
+                    return _JSON_BLOB_LOAD_FAILED
+                if reserve_bytes is not None and not await reserve_bytes(chunk_size):
+                    return _JSON_BLOB_LOAD_FAILED
+                chunks.append(chunk)
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        if not chunks:
+            return _JSON_BLOB_LOAD_FAILED
+        data = b"".join(chunks)
+        if canonical.digest(data) != digest:
+            _logger.warning(
+                "diff json blob digest mismatch; digest=%s actual_digest=%s",
+                digest.hex(),
+                canonical.digest(data).hex(),
+            )
+            return _JSON_BLOB_LOAD_FAILED
+        return json.loads(data.decode("utf-8"))
+    except Exception as exc:
+        _logger.warning(
+            "diff json blob load failed; digest=%s error_type=%s",
+            digest.hex(),
+            type(exc).__name__,
+        )
+        return _JSON_BLOB_LOAD_FAILED
 
 
 def _span_records(events: list[tlp_pb2.Event]) -> list[_SpanRecord]:
@@ -232,14 +397,21 @@ def _align(
     *,
     trace_a: str,
     trace_b: str,
+    json_blobs: dict[str, Any],
 ) -> tuple[list[tuple[str, _SpanRecord | None, _SpanRecord | None]], AlignmentMode]:
     if _is_replay_pair(b_spans, trace_a):
         return _source_span_align(a_spans, b_spans), "source_span"
     if _is_replay_pair(a_spans, trace_b):
-        pairs, _mode = _align(b_spans, a_spans, trace_a=trace_b, trace_b=trace_a)
+        pairs, _mode = _align(
+            b_spans,
+            a_spans,
+            trace_a=trace_b,
+            trace_b=trace_a,
+            json_blobs=json_blobs,
+        )
         kind_flip = {"added": "removed", "removed": "added", "matched": "matched"}
         return [(kind_flip[kind], right, left) for kind, left, right in pairs], "source_span"
-    return _lcs_align(a_spans, b_spans), "lcs"
+    return _lcs_align(a_spans, b_spans, json_blobs), "lcs"
 
 
 def _source_span_align(
@@ -272,7 +444,7 @@ def _is_replay_pair(spans: list[_SpanRecord], original_trace: str) -> bool:
 
 
 def _lcs_align(
-    a_spans: list[_SpanRecord], b_spans: list[_SpanRecord]
+    a_spans: list[_SpanRecord], b_spans: list[_SpanRecord], json_blobs: dict[str, Any]
 ) -> list[tuple[str, _SpanRecord | None, _SpanRecord | None]]:
     a_keys = [span.key for span in a_spans]
     b_keys = [span.key for span in b_spans]
@@ -289,7 +461,7 @@ def _lcs_align(
     i = j = 0
     while i < n and j < m:
         if a_keys[i] == b_keys[j]:
-            best_j = _best_lcs_match_for_left(a_spans[i], b_spans, b_keys, dp, i, j)
+            best_j = _best_lcs_match_for_left(a_spans[i], b_spans, b_keys, dp, i, j, json_blobs)
             pairs.extend(("added", None, b_spans[k]) for k in range(j, best_j))
             pairs.append(("matched", a_spans[i], b_spans[best_j]))
             i += 1
@@ -320,6 +492,7 @@ def _best_lcs_match_for_left(
     dp: list[list[int]],
     i: int,
     j: int,
+    json_blobs: dict[str, Any],
 ) -> int:
     candidates = [
         k
@@ -328,10 +501,10 @@ def _best_lcs_match_for_left(
     ]
     if not candidates:
         return j
-    left_summary = _payload_summary(left)
+    left_summary = _payload_summary(left, json_blobs)
     return min(
         candidates,
-        key=lambda k: (_levenshtein(left_summary, _payload_summary(b_spans[k])), k),
+        key=lambda k: (_levenshtein(left_summary, _payload_summary(b_spans[k], json_blobs)), k),
     )
 
 
@@ -342,7 +515,7 @@ def _next_match_distance(key: tuple[str, str], keys: list[tuple[str, str]], star
     return 10**9
 
 
-def _payload_summary(span: _SpanRecord) -> str:
+def _payload_summary(span: _SpanRecord, json_blobs: dict[str, Any]) -> str:
     parts: list[str] = []
     for event in span.events:
         body_case = event.WhichOneof("body")
@@ -350,7 +523,7 @@ def _payload_summary(span: _SpanRecord) -> str:
             continue
         body = getattr(event, body_case)
         for value in _body_values(body):
-            text = _value_summary(value)
+            text = _value_summary(value, json_blobs)
             if text:
                 parts.append(text)
         if body_case == "log" and event.log.message:
@@ -391,9 +564,10 @@ def _span_diff(
     b: _SpanRecord | None,
     kind: str,
     counters: _MetaCounters,
+    json_blobs: dict[str, Any],
 ) -> dict[str, Any]:
     changes = (
-        _field_changes(project, trace_a, trace_b, a, b, counters)
+        _field_changes(project, trace_a, trace_b, a, b, counters, json_blobs)
         if a is not None and b is not None
         else []
     )
@@ -414,9 +588,10 @@ def _field_changes(
     a: _SpanRecord,
     b: _SpanRecord,
     counters: _MetaCounters,
+    json_blobs: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    a_fields = _extract_fields(project, trace_a, a, counters)
-    b_fields = _extract_fields(project, trace_b, b, counters)
+    a_fields = _extract_fields(project, trace_a, a, counters, json_blobs)
+    b_fields = _extract_fields(project, trace_b, b, counters, json_blobs)
     changes: list[dict[str, Any]] = []
     if _body_sequence(a.events) != _body_sequence(b.events):
         changes.append(
@@ -472,7 +647,11 @@ def _field_changes(
 
 
 def _extract_fields(
-    project: str, trace_id: str, span: _SpanRecord, counters: _MetaCounters
+    project: str,
+    trace_id: str,
+    span: _SpanRecord,
+    counters: _MetaCounters,
+    json_blobs: dict[str, Any],
 ) -> dict[str, dict[str, Any]]:
     fields: dict[str, dict[str, Any]] = {}
     seen: dict[str, int] = {}
@@ -490,18 +669,30 @@ def _extract_fields(
             fields[f"{prefix}.invocation_index"] = _primitive_field(int(call.invocation_index))
             if call.HasField("input"):
                 fields[f"{prefix}.call.input"] = _value_field(
-                    project, trace_id, event, f"{prefix}.call.input", call.input, counters
+                    project,
+                    trace_id,
+                    event,
+                    f"{prefix}.call.input",
+                    call.input,
+                    counters,
+                    json_blobs,
                 )
         result = getattr(body, "result", None)
         if result is not None:
             fields[f"{prefix}.result.status"] = _primitive_field(tlp_pb2.Status.Name(result.status))
             if result.HasField("output"):
                 fields[f"{prefix}.result.output"] = _value_field(
-                    project, trace_id, event, f"{prefix}.result.output", result.output, counters
+                    project,
+                    trace_id,
+                    event,
+                    f"{prefix}.result.output",
+                    result.output,
+                    counters,
+                    json_blobs,
                 )
             if result.HasField("metrics"):
                 _metrics_fields(fields, prefix, result.metrics)
-        _body_specific_fields(fields, prefix, event, project, trace_id, counters)
+        _body_specific_fields(fields, prefix, event, project, trace_id, counters, json_blobs)
     return fields
 
 
@@ -512,6 +703,7 @@ def _body_specific_fields(
     project: str,
     trace_id: str,
     counters: _MetaCounters,
+    json_blobs: dict[str, Any],
 ) -> None:
     body_case = event.WhichOneof("body")
     if body_case == "model_request":
@@ -520,13 +712,21 @@ def _body_specific_fields(
         fields[f"{prefix}.model_alias"] = _primitive_field(request.model_alias)
         fields[f"{prefix}.stream"] = _primitive_field(request.stream)
         if request.HasField("params"):
-            fields[f"{prefix}.params"] = _proto_json_field(request.params)
+            fields[f"{prefix}.params"] = _proto_json_field(
+                project, trace_id, event, f"{prefix}.params", request.params, counters
+            )
         for i, tool in enumerate(request.tools_offered):
             tool_prefix = f"{prefix}.tools_offered[{i}]"
             fields[f"{tool_prefix}.name"] = _primitive_field(tool.name)
             if tool.HasField("schema"):
                 fields[f"{tool_prefix}.schema"] = _value_field(
-                    project, trace_id, event, f"{tool_prefix}.schema", tool.schema, counters
+                    project,
+                    trace_id,
+                    event,
+                    f"{tool_prefix}.schema",
+                    tool.schema,
+                    counters,
+                    json_blobs,
                 )
         if request.HasField("response_format"):
             fields[f"{prefix}.response_format"] = _value_field(
@@ -536,6 +736,7 @@ def _body_specific_fields(
                 f"{prefix}.response_format",
                 request.response_format,
                 counters,
+                json_blobs,
             )
     elif body_case == "model_response":
         response = event.model_response
@@ -555,6 +756,7 @@ def _body_specific_fields(
                     f"{call_prefix}.arguments",
                     tool_call.arguments,
                     counters,
+                    json_blobs,
                 )
     elif body_case == "model_stream_chunk":
         chunk = event.model_stream_chunk
@@ -563,16 +765,18 @@ def _body_specific_fields(
         fields[f"{prefix}.final"] = _primitive_field(chunk.final)
         if chunk.HasField("delta"):
             fields[f"{prefix}.delta"] = _value_field(
-                project, trace_id, event, f"{prefix}.delta", chunk.delta, counters
+                project, trace_id, event, f"{prefix}.delta", chunk.delta, counters, json_blobs
             )
     elif body_case == "retrieval_start":
         start = event.retrieval_start
-        fields[f"{prefix}.index"] = _proto_json_field(start.index)
+        fields[f"{prefix}.index"] = _proto_json_field(
+            project, trace_id, event, f"{prefix}.index", start.index, counters
+        )
         fields[f"{prefix}.top_k"] = _primitive_field(int(start.top_k))
         fields[f"{prefix}.embedding_model"] = _primitive_field(start.embedding_model)
         if start.HasField("filters"):
             fields[f"{prefix}.filters"] = _value_field(
-                project, trace_id, event, f"{prefix}.filters", start.filters, counters
+                project, trace_id, event, f"{prefix}.filters", start.filters, counters, json_blobs
             )
         if start.HasField("query_embedding"):
             fields[f"{prefix}.query_embedding"] = _value_field(
@@ -582,6 +786,7 @@ def _body_specific_fields(
                 f"{prefix}.query_embedding",
                 start.query_embedding,
                 counters,
+                json_blobs,
             )
     elif body_case == "retrieval_end":
         end = event.retrieval_end
@@ -589,7 +794,9 @@ def _body_specific_fields(
         fields[f"{prefix}.threshold"] = _primitive_field(end.threshold)
         fields[f"{prefix}.post_filter_count"] = _primitive_field(int(end.post_filter_count))
         if end.HasField("rerank"):
-            fields[f"{prefix}.rerank"] = _proto_json_field(end.rerank)
+            fields[f"{prefix}.rerank"] = _proto_json_field(
+                project, trace_id, event, f"{prefix}.rerank", end.rerank, counters
+            )
     elif body_case == "workflow_start":
         start = event.workflow_start
         fields[f"{prefix}.workflow_name"] = _primitive_field(start.workflow_name)
@@ -597,13 +804,20 @@ def _body_specific_fields(
         fields[f"{prefix}.env"] = _primitive_field(start.env)
     elif body_case == "workflow_end":
         if event.workflow_end.HasField("replayability"):
-            fields[f"{prefix}.replayability"] = _proto_json_field(event.workflow_end.replayability)
+            fields[f"{prefix}.replayability"] = _proto_json_field(
+                project,
+                trace_id,
+                event,
+                f"{prefix}.replayability",
+                event.workflow_end.replayability,
+                counters,
+            )
     elif body_case == "log":
         fields[f"{prefix}.level"] = _primitive_field(event.log.level)
         fields[f"{prefix}.message"] = _primitive_field(event.log.message)
         if event.log.HasField("data"):
             fields[f"{prefix}.data"] = _value_field(
-                project, trace_id, event, f"{prefix}.data", event.log.data, counters
+                project, trace_id, event, f"{prefix}.data", event.log.data, counters, json_blobs
             )
     elif body_case == "memory_op":
         fields[f"{prefix}.op"] = _primitive_field(tlp_pb2.MemoryOp.Op.Name(event.memory_op.op))
@@ -616,15 +830,21 @@ def _body_specific_fields(
         fields[f"{prefix}.path"] = _primitive_field(state.path)
         if state.HasField("old"):
             fields[f"{prefix}.old"] = _value_field(
-                project, trace_id, event, f"{prefix}.old", state.old, counters
+                project, trace_id, event, f"{prefix}.old", state.old, counters, json_blobs
             )
         if state.HasField("new"):
             fields[f"{prefix}.new"] = _value_field(
-                project, trace_id, event, f"{prefix}.new", state.new, counters
+                project, trace_id, event, f"{prefix}.new", state.new, counters, json_blobs
             )
         if state.HasField("json_patch"):
             fields[f"{prefix}.json_patch"] = _value_field(
-                project, trace_id, event, f"{prefix}.json_patch", state.json_patch, counters
+                project,
+                trace_id,
+                event,
+                f"{prefix}.json_patch",
+                state.json_patch,
+                counters,
+                json_blobs,
             )
     elif body_case == "router":
         router = event.router
@@ -637,7 +857,9 @@ def _body_specific_fields(
         validation = event.validation
         fields[f"{prefix}.validator"] = _primitive_field(validation.validator)
         fields[f"{prefix}.passed"] = _primitive_field(validation.passed)
-        fields[f"{prefix}.failures"] = _proto_json_field(validation.failures)
+        fields[f"{prefix}.failures"] = _proto_json_field(
+            project, trace_id, event, f"{prefix}.failures", validation.failures, counters
+        )
 
 
 def _retrieval_candidates_field(prefix: str) -> str:
@@ -649,8 +871,7 @@ def _metrics_fields(
 ) -> None:
     for name in ("duration_ms", "cost_usd", "tokens_in", "tokens_out", "tokens_cached", "ttft_ms"):
         value = getattr(metrics, name)
-        if value:
-            fields[f"{prefix}.metrics.{name}"] = _primitive_field(value)
+        fields[f"{prefix}.metrics.{name}"] = _primitive_field(value)
 
 
 def _primitive_field(value: Any) -> dict[str, Any]:
@@ -675,12 +896,34 @@ def _proto_to_plain(value: Any) -> Any:
         return value
 
 
-def _proto_json_field(value: Any) -> dict[str, Any]:
+def _proto_json_field(
+    project: str,
+    trace_id: str,
+    event: tlp_pb2.Event,
+    field_path: str,
+    value: Any,
+    counters: _MetaCounters,
+) -> dict[str, Any]:
     payload = _proto_to_plain(value)
+    encoded = canonical.canonicalize(payload)
+    digest = canonical.digest(encoded).hex()
+    preview, truncated = _bounded_bytes(encoded, INLINE_PREVIEW_CAP_BYTES)
+    descriptor = {
+        "kind": "structured",
+        "media_type": "application/json",
+        "digest": digest,
+        "size_bytes": len(encoded),
+        "inline_preview": preview,
+        "inline_preview_bytes": min(len(encoded), INLINE_PREVIEW_CAP_BYTES),
+        "inline_truncated": truncated,
+        "event_ref": _event_ref(project, trace_id, event, field_path),
+    }
+    if truncated:
+        counters.json_fields_truncated += 1
     return {
-        "compare": canonical.digest_json(payload).hex(),
-        "payload": payload,
-        "preview": json.dumps(payload, sort_keys=True),
+        "compare": digest,
+        "payload": descriptor,
+        "preview": preview,
         "kind": "proto_json",
         "json": payload,
     }
@@ -690,20 +933,29 @@ def _doc_set_field(
     project: str, trace_id: str, event: tlp_pb2.Event, retrieval_end: tlp_pb2.RetrievalEnd
 ) -> dict[str, Any]:
     docs = [
-        _candidate_payload(project, trace_id, event, candidate)
-        for candidate in retrieval_end.candidates
+        _candidate_payload(project, trace_id, event, candidate, i)
+        for i, candidate in enumerate(retrieval_end.candidates)
     ]
     compare = sorted((doc["key"], doc.get("score"), doc.get("rerank_score")) for doc in docs)
     return {"compare": compare, "payload": docs, "preview": "", "kind": "doc_set", "docs": docs}
 
 
 def _candidate_payload(
-    project: str, trace_id: str, event: tlp_pb2.Event, candidate: tlp_pb2.Candidate
+    project: str,
+    trace_id: str,
+    event: tlp_pb2.Event,
+    candidate: tlp_pb2.Candidate,
+    index: int,
 ) -> dict[str, Any]:
     digest = candidate.content.digest.hex() if candidate.HasField("content") else ""
-    key = candidate.doc_id or digest
+    if candidate.doc_id:
+        identity = f"{candidate.doc_id}#sha256:{digest}"
+    elif digest:
+        identity = digest
+    else:
+        identity = f"{event.event_id}#candidate:{index}"
     payload = {
-        "key": key,
+        "key": identity,
         "doc_id": candidate.doc_id,
         "digest": digest or None,
         "score": candidate.score,
@@ -736,6 +988,7 @@ def _doc_set_change(fld: str, av: dict[str, Any], bv: dict[str, Any]) -> dict[st
             score_changes.append(
                 {
                     "id": key,
+                    "doc_id": a_doc.get("doc_id") or b_doc.get("doc_id"),
                     "a": a_doc.get("score"),
                     "b": b_doc.get("score"),
                     "a_rerank": a_doc.get("rerank_score"),
@@ -761,8 +1014,10 @@ def _value_field(
     field_path: str,
     value: tlp_pb2.Value,
     counters: _MetaCounters,
+    json_blobs: dict[str, Any],
 ) -> dict[str, Any]:
-    decoded_json = _json_value(value)
+    decoded_json = _json_value(value, json_blobs)
+    has_json = decoded_json is not _JSON_NOT_AVAILABLE
     decoded_text = _text_value(value)
     payload = _value_payload(project, trace_id, event, field_path, value, counters)
     compare = (
@@ -775,7 +1030,8 @@ def _value_field(
         "preview": decoded_text if decoded_text is not None else payload.get("inline_preview", ""),
         "kind": "value",
         "media_type": value.media_type,
-        "json": decoded_json,
+        "json": decoded_json if has_json else None,
+        "has_json": has_json,
         "text": decoded_text,
     }
 
@@ -851,7 +1107,7 @@ def _change_type(a: dict[str, Any], b: dict[str, Any]) -> ChangeType:
     if a.get("kind") == b.get("kind") == "proto_json":
         return "json_diff"
     if a.get("kind") == b.get("kind") == "value":
-        if a.get("json") is not None and b.get("json") is not None:
+        if a.get("has_json") and b.get("has_json"):
             return "json_diff"
         if a.get("text") is not None and b.get("text") is not None:
             return "text_diff"
@@ -866,17 +1122,27 @@ def _json_patch(
     event_ref_b: dict[str, str] | None,
     counters: _MetaCounters,
 ) -> dict[str, Any]:
-    raw_ops = list(_json_diff_ops("", a, b))
     ops: list[dict[str, Any]] = []
+    ops_total = 0
     bytes_used = 0
-    budget_exhausted = False
     ops_inlined = 0
     ops_ref_only = 0
-    for raw in raw_ops:
+    ops_omitted = 0
+    budget_exhausted = False
+    for raw in _json_diff_ops("", a, b):
+        ops_total += 1
+        if budget_exhausted:
+            ops_omitted += 1
+            continue
         op = {"op": raw["op"], "path": raw["path"]}
         if "value" not in raw:
-            ops.append(op)
-            bytes_used += len(canonical.canonicalize(op))
+            op_bytes = len(canonical.canonicalize(op))
+            if bytes_used + op_bytes > JSON_PATCH_BUDGET_BYTES:
+                budget_exhausted = True
+                ops_omitted += 1
+            else:
+                ops.append(op)
+                bytes_used += op_bytes
             continue
         value = raw["value"]
         value_bytes = canonical.canonicalize(value)
@@ -891,26 +1157,34 @@ def _json_patch(
             bytes_used += op_bytes
             ops_inlined += 1
         else:
-            if bytes_used + op_bytes > JSON_PATCH_BUDGET_BYTES:
-                budget_exhausted = True
-            op["value_ref"] = {
-                "digest": canonical.digest(value_bytes).hex(),
-                "size_bytes": len(value_bytes),
-                "event_ref": event_ref_b if raw["op"] in {"add", "replace"} else event_ref_a,
+            ref_op = {
+                **op,
+                "value_ref": {
+                    "digest": canonical.digest(value_bytes).hex(),
+                    "size_bytes": len(value_bytes),
+                    "event_ref": event_ref_b if raw["op"] in {"add", "replace"} else event_ref_a,
+                },
             }
-            bytes_used += len(canonical.canonicalize(op))
+            ref_bytes = len(canonical.canonicalize(ref_op))
+            if bytes_used + ref_bytes > JSON_PATCH_BUDGET_BYTES:
+                budget_exhausted = True
+                ops_omitted += 1
+                continue
+            op = ref_op
+            bytes_used += ref_bytes
             ops_ref_only += 1
         ops.append(op)
-    truncated = budget_exhausted or ops_ref_only > 0
+    truncated = budget_exhausted or ops_ref_only > 0 or ops_omitted > 0
     if truncated:
         counters.json_fields_truncated += 1
         counters.json_ops_ref_only += ops_ref_only
     return {
         "ops": ops,
         "truncated": truncated,
-        "ops_total": len(raw_ops),
+        "ops_total": ops_total,
         "ops_inlined": ops_inlined,
         "ops_ref_only": ops_ref_only,
+        "ops_omitted": ops_omitted,
         "bytes_used": bytes_used,
     }
 
@@ -1016,13 +1290,21 @@ def _body_values(body: Any) -> list[tlp_pb2.Value]:
     return values
 
 
-def _json_value(value: tlp_pb2.Value) -> Any | None:
-    if not value.media_type.startswith("application/json") or value.WhichOneof("repr") != "inline":
-        return None
+def _json_value(value: tlp_pb2.Value, json_blobs: dict[str, Any]) -> Any:
+    if not value.media_type.startswith("application/json"):
+        return _JSON_NOT_AVAILABLE
+    if value.WhichOneof("repr") == "blob":
+        digest = value.digest or value.blob.digest
+        if not digest:
+            return _JSON_NOT_AVAILABLE
+        digest_hex = digest.hex()
+        return json_blobs[digest_hex] if digest_hex in json_blobs else _JSON_NOT_AVAILABLE
+    if value.WhichOneof("repr") != "inline":
+        return _JSON_NOT_AVAILABLE
     try:
         return json.loads(bytes(value.inline).decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return None
+        return _JSON_NOT_AVAILABLE
 
 
 def _text_value(value: tlp_pb2.Value) -> str | None:
@@ -1035,13 +1317,30 @@ def _text_value(value: tlp_pb2.Value) -> str | None:
     return None
 
 
-def _value_summary(value: tlp_pb2.Value) -> str:
-    json_value = _json_value(value)
-    if json_value is not None:
-        return json.dumps(json_value, sort_keys=True)[:LEVENSHTEIN_SUMMARY_CAP_CHARS]
+def _value_summary(value: tlp_pb2.Value, json_blobs: dict[str, Any]) -> str:
+    if value.media_type.startswith("application/json") and value.WhichOneof("repr") == "blob":
+        if value.blob.preview:
+            return value.blob.preview[:LEVENSHTEIN_SUMMARY_CAP_CHARS]
+        if value.digest or value.blob.digest:
+            return (value.digest or value.blob.digest).hex()
+    json_value = _json_value(value, json_blobs)
+    if json_value is not _JSON_NOT_AVAILABLE:
+        return _json_summary(json_value)
     text_value = _text_value(value)
     if text_value is not None:
         return text_value[:LEVENSHTEIN_SUMMARY_CAP_CHARS]
     if value.digest:
         return value.digest.hex()
     return ""
+
+
+def _json_summary(value: Any) -> str:
+    encoder = json.JSONEncoder(sort_keys=True, separators=(",", ":"))
+    parts: list[str] = []
+    remaining = LEVENSHTEIN_SUMMARY_CAP_CHARS
+    for chunk in encoder.iterencode(value):
+        if remaining <= 0:
+            break
+        parts.append(chunk[:remaining])
+        remaining -= len(parts[-1])
+    return "".join(parts)

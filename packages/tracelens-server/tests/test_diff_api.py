@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import gzip
+import json
 from collections.abc import Iterator
 from typing import Any
 
@@ -11,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from tracelens_core import canonical
 from tracelens_core.generated.tlp.v2 import tlp_pb2
-from tracelens_core.values import build_value_sync
+from tracelens_core.values import build_value, build_value_sync
 from tracelens_server.app import create_app
 from tracelens_server.diff import report as diff_report
 
@@ -45,6 +46,13 @@ async def _put_blob(store, digest: bytes, data: bytes) -> None:
         yield data
 
     await store.put(digest, chunks())
+
+
+async def _put_json_blob(store, payload: Any) -> tuple[bytes, int]:
+    data = canonical.canonicalize(payload)
+    digest = canonical.digest(data)
+    await _put_blob(store, digest, data)
+    return digest, len(data)
 
 
 def _model_trace(
@@ -187,6 +195,72 @@ def _retrieval_event(
     return event
 
 
+def _validation_event(
+    *,
+    trace_id: str,
+    span_id: str,
+    lamport: int,
+    message: str,
+    project_id: str = "proj-1",
+) -> tlp_pb2.Event:
+    event = make_event(
+        project_id=project_id,
+        trace_id=trace_id,
+        span_id=span_id,
+        lamport=lamport,
+        seq=lamport,
+        body_type="log",
+        determinism=tlp_pb2.DETERMINISTIC,
+        effect=tlp_pb2.PURE,
+    )
+    event.ClearField("log")
+    event.validation.CopyFrom(
+        tlp_pb2.Validation(
+            call=tlp_pb2.BoundaryCall(boundary_id="validation:json-schema"),
+            validator="json-schema",
+            passed=False,
+            failures=[
+                tlp_pb2.ValidationFailure(
+                    path="/payload",
+                    rule="maxLength",
+                    message=message,
+                )
+            ],
+        )
+    )
+    return event
+
+
+def _json_blob_log_event(
+    *,
+    trace_id: str,
+    span_id: str,
+    lamport: int,
+    digest: bytes,
+    size_bytes: int,
+    project_id: str = "proj-1",
+) -> tlp_pb2.Event:
+    event = make_event(
+        project_id=project_id,
+        trace_id=trace_id,
+        span_id=span_id,
+        lamport=lamport,
+        seq=lamport,
+        body_type="log",
+        determinism=tlp_pb2.DETERMINISTIC,
+        effect=tlp_pb2.PURE,
+    )
+    event.log.data.CopyFrom(
+        tlp_pb2.Value(
+            media_type="application/json",
+            digest=digest,
+            size_bytes=size_bytes,
+            blob=tlp_pb2.BlobRef(digest=digest, size_bytes=size_bytes, preview="{}"),
+        )
+    )
+    return event
+
+
 def _candidate(doc_id: str, text: str, score: float) -> tlp_pb2.Candidate:
     return tlp_pb2.Candidate(
         doc_id=doc_id,
@@ -310,6 +384,7 @@ def test_diff_identity_has_no_changes_or_truncation(client):
         "blob_previews": 0,
         "json_fields": 0,
         "json_ops_ref_only": 0,
+        "json_blobs_skipped": 0,
         "text_diffs": 0,
     }
 
@@ -505,6 +580,270 @@ def test_json_diff_bounds_inline_edge_ref_edge_and_budget(client):
     assert budget.json()["data"]["meta"]["truncation"]["json_ops_ref_only"] > 0
 
 
+def test_json_patch_budget_is_a_hard_cap():
+    counters = diff_report._MetaCounters()
+    patch = diff_report._json_patch(
+        {},
+        {f"k{i:04d}": "x" * (diff_report.JSON_OP_INLINE_CAP_BYTES + 1) for i in range(1000)},
+        event_ref_a={"url": "/api/v2/projects/proj-1/traces/a/events"},
+        event_ref_b={"url": "/api/v2/projects/proj-1/traces/b/events"},
+        counters=counters,
+    )
+
+    assert patch["ops_total"] == 1000
+    assert patch["ops_total"] > len(patch["ops"])
+    assert patch["ops_omitted"] > 0
+    assert patch["bytes_used"] <= diff_report.JSON_PATCH_BUDGET_BYTES
+    assert patch["truncated"] is True
+
+
+def test_json_patch_budget_caps_many_inline_ops():
+    counters = diff_report._MetaCounters()
+    patch = diff_report._json_patch(
+        {},
+        {f"k{i:04d}": "x" * 100 for i in range(2000)},
+        event_ref_a={"url": "/api/v2/projects/proj-1/traces/a/events"},
+        event_ref_b={"url": "/api/v2/projects/proj-1/traces/b/events"},
+        counters=counters,
+    )
+
+    assert patch["ops_inlined"] > 0
+    assert patch["ops_total"] > len(patch["ops"])
+    assert patch["ops_omitted"] > 0
+    assert patch["bytes_used"] <= diff_report.JSON_PATCH_BUDGET_BYTES
+    assert patch["truncated"] is True
+
+
+def test_json_blob_loader_has_aggregate_budget(client):
+    async def setup():
+        events = []
+        for i in range(3):
+            digest, size = await _put_json_blob(client.app.state.blob_store, i)
+            events.append(
+                _json_blob_log_event(
+                    trace_id="trc-blob-budget",
+                    span_id=f"span-{i}",
+                    lamport=i + 1,
+                    digest=digest,
+                    size_bytes=size,
+                )
+            )
+        return events
+
+    events = asyncio.run(setup())
+    counters = diff_report._MetaCounters()
+
+    loaded = asyncio.run(
+        diff_report._load_json_blobs(
+            client.app.state.blob_store,
+            events,
+            counters,
+            parse_cap_bytes=1,
+            load_budget_bytes=2,
+        )
+    )
+
+    assert len(loaded) == 2
+    assert counters.json_blobs_skipped == 1
+
+
+def test_json_blob_loader_counts_actual_bytes_against_aggregate_budget(client):
+    async def setup():
+        events = []
+        for i, payload in enumerate(("a", "b", "c")):
+            digest, _size = await _put_json_blob(client.app.state.blob_store, payload)
+            events.append(
+                _json_blob_log_event(
+                    trace_id="trc-blob-hostile-size",
+                    span_id=f"span-{i}",
+                    lamport=i + 1,
+                    digest=digest,
+                    size_bytes=1,
+                )
+            )
+        return events
+
+    events = asyncio.run(setup())
+    counters = diff_report._MetaCounters()
+
+    loaded = asyncio.run(
+        diff_report._load_json_blobs(
+            client.app.state.blob_store,
+            events,
+            counters,
+            parse_cap_bytes=3,
+            load_budget_bytes=4,
+            load_concurrency=1,
+        )
+    )
+
+    assert len(loaded) == 1
+    assert counters.json_blobs_skipped == 2
+
+
+def test_json_blob_loader_degrades_when_blob_store_raises(client, caplog):
+    digest = b"x" * 32
+    events = [
+        _json_blob_log_event(
+            trace_id="trc-blob-missing",
+            span_id="span-missing",
+            lamport=1,
+            digest=digest,
+            size_bytes=2,
+        )
+    ]
+    counters = diff_report._MetaCounters()
+
+    loaded = asyncio.run(
+        diff_report._load_json_blobs(
+            client.app.state.blob_store,
+            events,
+            counters,
+            parse_cap_bytes=2,
+            load_budget_bytes=2,
+        )
+    )
+
+    assert loaded == {}
+    assert counters.json_blobs_skipped == 1
+    assert "diff json blob load failed" in caplog.text
+
+
+def test_json_blob_loader_preserves_literal_json_null(client):
+    async def setup():
+        digest, size = await _put_json_blob(client.app.state.blob_store, None)
+        return [
+            _json_blob_log_event(
+                trace_id="trc-blob-null",
+                span_id="span-null",
+                lamport=1,
+                digest=digest,
+                size_bytes=size,
+            )
+        ]
+
+    events = asyncio.run(setup())
+    counters = diff_report._MetaCounters()
+
+    loaded = asyncio.run(
+        diff_report._load_json_blobs(client.app.state.blob_store, events, counters)
+    )
+    value_field = diff_report._value_field(
+        "proj-1",
+        "trc-blob-null",
+        events[0],
+        "log.data",
+        events[0].log.data,
+        counters,
+        loaded,
+    )
+
+    assert list(loaded.values()) == [None]
+    assert value_field["has_json"] is True
+    assert value_field["json"] is None
+
+
+def test_diff_loads_blob_backed_json_before_comparing(client):
+    trace_a = "trc-blob-json-a"
+    trace_b = "trc-blob-json-b"
+    events_a = _model_trace(
+        trace_a,
+        prompt="placeholder",
+        response_value=build_value_sync({"answer": "same"}, "application/json"),
+    )
+    events_b = _model_trace(
+        trace_b,
+        prompt="placeholder",
+        response_value=build_value_sync({"answer": "same"}, "application/json"),
+    )
+    events_a[1].model_request.call.input.CopyFrom(
+        asyncio.run(
+            build_value(
+                {"prompt": "a" * 5000 + "LEFT_BLOB_JSON_TAIL"},
+                "application/json",
+                client.app.state.blob_store,
+            )
+        )
+    )
+    events_b[1].model_request.call.input.CopyFrom(
+        asyncio.run(
+            build_value(
+                {"prompt": "b" * 5000 + "RIGHT_BLOB_JSON_TAIL"},
+                "application/json",
+                client.app.state.blob_store,
+            )
+        )
+    )
+    assert events_a[1].model_request.call.input.WhichOneof("repr") == "blob"
+    assert events_b[1].model_request.call.input.WhichOneof("repr") == "blob"
+    _post_events(client, events_a)
+    _post_events(client, events_b)
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/diff",
+        json={"trace_a": trace_a, "trace_b": trace_b},
+    )
+
+    assert resp.status_code == 200, resp.text
+    report = resp.json()["data"]
+    change = _find_change(report, "model_request.call.input")
+    assert change["type"] == "json_diff"
+    assert change["json_patch"]["ops_total"] == 1
+    assert "value_ref" in change["json_patch"]["ops"][0]
+    dumped = json.dumps(report)
+    assert "LEFT_BLOB_JSON_TAIL" not in dumped
+    assert "RIGHT_BLOB_JSON_TAIL" not in dumped
+
+
+def test_proto_json_fields_are_descriptors_not_full_payloads(client):
+    trace_a = "trc-proto-json-a"
+    trace_b = "trc-proto-json-b"
+    hidden_a = "LEFT_PROTO_JSON_TAIL_SHOULD_NOT_APPEAR"
+    hidden_b = "RIGHT_PROTO_JSON_TAIL_SHOULD_NOT_APPEAR"
+    _post_events(
+        client,
+        [
+            _validation_event(
+                trace_id=trace_a,
+                span_id="span-validation",
+                lamport=1,
+                message=("a" * 5000) + hidden_a,
+            )
+        ],
+    )
+    _post_events(
+        client,
+        [
+            _validation_event(
+                trace_id=trace_b,
+                span_id="span-validation",
+                lamport=1,
+                message=("b" * 5000) + hidden_b,
+            )
+        ],
+    )
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/diff",
+        json={"trace_a": trace_a, "trace_b": trace_b},
+    )
+
+    assert resp.status_code == 200, resp.text
+    report = resp.json()["data"]
+    change = _find_change(report, "validation.failures")
+    assert change["type"] == "json_diff"
+    assert change["a"]["kind"] == "structured"
+    assert change["a"]["inline_truncated"] is True
+    assert (
+        change["a"]["event_ref"]["url"] == "/api/v2/projects/proj-1/traces/trc-proto-json-a/events"
+    )
+    assert "value_ref" in change["json_patch"]["ops"][0]
+    assert report["meta"]["truncation"]["json_fields"] >= 2
+    dumped = json.dumps(report)
+    assert hidden_a not in dumped
+    assert hidden_b not in dumped
+
+
 def test_diff_change_types_text_retrieval_doc_set_and_numeric(client):
     trace_a = "trc-change-types-a"
     trace_b = "trc-change-types-b"
@@ -562,7 +901,8 @@ def test_diff_change_types_text_retrieval_doc_set_and_numeric(client):
     assert [doc["doc_id"] for doc in docs["removed_docs"]] == ["doc-2"]
     assert docs["score_changes"] == [
         {
-            "id": "doc-1",
+            "id": f"doc-1#sha256:{_candidate('doc-1', 'alpha', 0.9).content.digest.hex()}",
+            "doc_id": "doc-1",
             "a": 0.9,
             "b": 0.7,
             "a_rerank": 0.0,
@@ -570,3 +910,132 @@ def test_diff_change_types_text_retrieval_doc_set_and_numeric(client):
             "digest": _candidate("doc-1", "alpha", 0.9).content.digest.hex(),
         }
     ]
+
+
+def test_doc_set_identity_includes_digest_for_same_doc_id_different_content(client):
+    trace_a = "trc-doc-identity-a"
+    trace_b = "trc-doc-identity-b"
+    events_a = _model_trace(
+        trace_a,
+        prompt="same prompt",
+        response_value=build_value_sync({"answer": "same"}, "application/json"),
+    )
+    events_b = _model_trace(
+        trace_b,
+        prompt="same prompt",
+        response_value=build_value_sync({"answer": "same"}, "application/json"),
+    )
+    events_a.append(
+        _retrieval_event(
+            trace_id=trace_a,
+            span_id="span-retrieval",
+            lamport=5,
+            candidates=[_candidate("doc-1", "alpha", 0.9)],
+        )
+    )
+    events_b.append(
+        _retrieval_event(
+            trace_id=trace_b,
+            span_id="span-retrieval",
+            lamport=5,
+            candidates=[_candidate("doc-1", "omega", 0.9)],
+        )
+    )
+    _post_events(client, events_a)
+    _post_events(client, events_b)
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/diff",
+        json={"trace_a": trace_a, "trace_b": trace_b},
+    )
+
+    assert resp.status_code == 200, resp.text
+    docs = _find_change(resp.json()["data"], "retrieval.candidates")
+    assert [doc["doc_id"] for doc in docs["removed_docs"]] == ["doc-1"]
+    assert [doc["doc_id"] for doc in docs["added_docs"]] == ["doc-1"]
+    assert docs["removed_docs"][0]["digest"] != docs["added_docs"][0]["digest"]
+    assert docs["score_changes"] == []
+
+
+def test_doc_set_identity_does_not_collapse_empty_candidates(client):
+    trace_a = "trc-empty-docs-a"
+    trace_b = "trc-empty-docs-b"
+    events_a = _model_trace(
+        trace_a,
+        prompt="same prompt",
+        response_value=build_value_sync({"answer": "same"}, "application/json"),
+    )
+    events_b = _model_trace(
+        trace_b,
+        prompt="same prompt",
+        response_value=build_value_sync({"answer": "same"}, "application/json"),
+    )
+    events_a.append(
+        _retrieval_event(
+            trace_id=trace_a,
+            span_id="span-retrieval",
+            lamport=5,
+            candidates=[tlp_pb2.Candidate(score=0.1), tlp_pb2.Candidate(score=0.2)],
+        )
+    )
+    events_b.append(
+        _retrieval_event(
+            trace_id=trace_b,
+            span_id="span-retrieval",
+            lamport=5,
+            candidates=[],
+        )
+    )
+    _post_events(client, events_a)
+    _post_events(client, events_b)
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/diff",
+        json={"trace_a": trace_a, "trace_b": trace_b},
+    )
+
+    assert resp.status_code == 200, resp.text
+    docs = _find_change(resp.json()["data"], "retrieval.candidates")
+    assert len(docs["removed_docs"]) == 2
+    assert len({doc["key"] for doc in docs["removed_docs"]}) == 2
+
+
+def test_zero_metric_changes_are_preserved(client):
+    trace_a = "trc-zero-metrics-a"
+    trace_b = "trc-zero-metrics-b"
+    _post_events(
+        client,
+        _model_trace(
+            trace_a,
+            prompt="same prompt",
+            response_value=build_value_sync({"answer": "same"}, "application/json"),
+            tokens_in=0,
+            tokens_out=7,
+        ),
+    )
+    _post_events(
+        client,
+        _model_trace(
+            trace_b,
+            prompt="same prompt",
+            response_value=build_value_sync({"answer": "same"}, "application/json"),
+            tokens_in=5,
+            tokens_out=0,
+        ),
+    )
+
+    resp = client.post(
+        "/api/v2/projects/proj-1/diff",
+        json={"trace_a": trace_a, "trace_b": trace_b},
+    )
+
+    assert resp.status_code == 200, resp.text
+    report = resp.json()["data"]
+    tokens_in = _find_change(report, "model_response.metrics.tokens_in")
+    assert tokens_in["type"] == "numeric"
+    assert tokens_in["a"] == 0
+    assert tokens_in["b"] == 5
+    tokens_out = _find_change(report, "model_response.metrics.tokens_out")
+    assert tokens_out["type"] == "numeric"
+    assert tokens_out["a"] == 7
+    assert tokens_out["b"] == 0
