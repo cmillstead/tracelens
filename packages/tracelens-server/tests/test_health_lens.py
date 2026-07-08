@@ -7,6 +7,7 @@ import gzip
 
 import pytest
 from fastapi.testclient import TestClient
+from tracelens_core import canonical
 from tracelens_core.generated.tlp.v2 import tlp_pb2
 from tracelens_server.app import create_app
 from tracelens_server.lenses.health import (
@@ -315,6 +316,15 @@ def test_finding_ids_stable_and_evidence_sorted_and_capped():
     finding_b = _finding(report_b, "H-UNINSTRUMENTED-IO")
 
     assert finding_a["finding_id"] == finding_b["finding_id"]
+    expected_digest = canonical.digest_json(
+        {
+            "rules_version": 1,
+            "project": "proj-1",
+            "rule_id": "H-UNINSTRUMENTED-IO",
+            "fingerprint": "example.com:app.py",
+        }
+    ).hex()[:16]
+    assert finding_a["finding_id"] == f"hlth_{expected_digest}"
     assert finding_a["evidence_count"] == HEALTH_EVIDENCE_CAP + 2
     assert len(finding_a["evidence"]) == HEALTH_EVIDENCE_CAP
     assert report_a["summary"]["affected_trace_count"] == HEALTH_EVIDENCE_CAP + 2

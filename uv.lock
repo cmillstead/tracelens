@@ -703,11 +703,15 @@ name = "tracelens-adapters"
 version = "0.1.0"
 source = { editable = "packages/tracelens-adapters" }
 dependencies = [
+    { name = "tracelens-core" },
     { name = "tracelens-sdk" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "tracelens-sdk", editable = "packages/tracelens-sdk" }]
+requires-dist = [
+    { name = "tracelens-core", editable = "packages/tracelens-core" },
+    { name = "tracelens-sdk", editable = "packages/tracelens-sdk" },
+]
 
 [[package]]
 name = "tracelens-cli"

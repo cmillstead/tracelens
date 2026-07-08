@@ -503,6 +503,13 @@ def test_diff_arbitrary_pair_lcs_uses_levenshtein_tiebreak(client):
     )
 
 
+def test_levenshtein_summary_cap_is_exact_boundary():
+    text = diff_report._json_summary({"payload": "x" * 400})
+
+    assert len(text) == diff_report.LEVENSHTEIN_SUMMARY_CAP_CHARS
+    assert diff_report._levenshtein(text, text) == 0
+
+
 def test_json_diff_bounds_inline_edge_ref_edge_and_budget(client):
     trace_base = "trc-json-edge-base"
     trace_inline = "trc-json-edge-inline"

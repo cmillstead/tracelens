@@ -3,12 +3,15 @@
 Spec: SPEC_3 §11 row 1 (normative mapping); milestone S1.6 CONSTRAINT: these
 tests run WITHOUT the `openai` package installed — `mapping.py` takes/returns
 plain dicts shaped exactly like openai v1 API objects (`.model_dump()`
-output), never touching the real SDK or `tracelens`/`tracelens_core`.
+output), never touching the real SDK.
 """
 
 from __future__ import annotations
 
+import math
+
 from tracelens_adapters.openai import mapping
+from tracelens_core import canonical
 
 # ---------------------------------------------------------------------------
 # resolve_request_params / request_to_model_request_fields
@@ -363,7 +366,9 @@ def test_stream_accumulator_flushes_at_100ms_elapsed():
     assert emitted[0]["ordinal"] == 0
     assert emitted[0]["delta_type"] == "content"
     assert emitted[0]["final"] is False
-    assert isinstance(emitted[0]["cumulative_digest"], bytes)
+    assert emitted[0]["cumulative_digest"] == canonical.digest_json(
+        {"content": "ab", "tool_calls": []}
+    )
 
 
 def test_stream_accumulator_flushes_at_4kib_accumulated():
@@ -426,6 +431,53 @@ def test_stream_accumulator_tool_call_argument_deltas():
     assert tc["arguments"] == {"location": "Boston"}
 
 
+def test_stream_accumulator_tool_call_digest_material_is_ordered_by_index():
+    acc = mapping.StreamAccumulator()
+    acc.add_chunk(
+        {
+            "id": "chatcmpl-tool-stream",
+            "model": "gpt-4o-2024-08-06",
+            "choices": [
+                {
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 2,
+                                "id": "call_b",
+                                "function": {"name": "second", "arguments": "{}"},
+                            },
+                            {
+                                "index": 1,
+                                "id": "call_a",
+                                "function": {"name": "first", "arguments": "{}"},
+                            },
+                        ]
+                    },
+                    "finish_reason": None,
+                }
+            ],
+        },
+        now_ms=0.0,
+    )
+
+    final_chunk = acc.force_flush(now_ms=1.0)
+    assert final_chunk["cumulative_digest"] == canonical.digest_json(
+        {
+            "content": "",
+            "tool_calls": [
+                {"id": "call_a", "name": "first", "arguments": "{}", "index": 1},
+                {"id": "call_b", "name": "second", "arguments": "{}", "index": 2},
+            ],
+        }
+    )
+
+
+def test_stream_digest_fallback_handles_non_json_values_without_crashing():
+    digest = mapping._digest_json({"value": math.nan, "raw": object()})
+    assert isinstance(digest, bytes)
+    assert len(digest) == 32
+
+
 def test_stream_accumulator_captures_usage_from_final_chunk():
     acc = mapping.StreamAccumulator()
     chunk_with_usage = {
@@ -446,7 +498,7 @@ def test_stream_accumulator_captures_usage_from_final_chunk():
 
 def test_responses_stream_accumulator_reconciles_function_call_delta_and_done_keys():
     acc = mapping.ResponsesStreamAccumulator()
-    acc.add_chunk(
+    emitted = acc.add_chunk(
         {
             "type": "response.function_call_arguments.delta",
             "output_index": 2,
@@ -455,6 +507,20 @@ def test_responses_stream_accumulator_reconciles_function_call_delta_and_done_ke
             "delta": '{"query":',
         },
         now_ms=0.0,
+    )
+    assert emitted[0]["cumulative_digest"] == canonical.digest_json(
+        {
+            "text": "",
+            "function_calls": {
+                "call_1": {
+                    "id": "",
+                    "call_id": "call_1",
+                    "name": "lookup",
+                    "arguments": '{"query":',
+                    "output_index": 2,
+                }
+            },
+        }
     )
     acc.add_chunk(
         {

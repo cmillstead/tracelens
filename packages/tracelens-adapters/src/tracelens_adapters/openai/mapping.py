@@ -4,12 +4,13 @@ Spec: SPEC_3 §11 row 1 (normative mapping table lives in
 `tracelens_adapters.openai.__init__`'s module docstring); SPEC_2 §7.2 `model`
 row; A-R1.1 (streaming chunks); A-R1.9 (model snapshot fallbacks).
 
-Deliberately dependency-free of the `openai` package and of `tracelens`/
-`tracelens_core` proto messages: every function here takes/returns plain
-Python dicts/values so it is unit-testable without the openai package
-installed (this milestone's CONSTRAINT) and without a running SDK. The
-adapter module (`__init__.py`) is the only place that turns these dicts into
-`tlp_pb2` messages and emits them.
+Deliberately dependency-free of the `openai` package and of `tracelens` SDK/
+proto messages: every function here takes/returns plain Python dicts/values
+so it is unit-testable without the openai package installed (this milestone's
+CONSTRAINT) and without a running SDK. It does import `tracelens_core.canonical`
+so streaming digests use the one RFC 8785 canonicalizer required by SPEC_2.
+The adapter module (`__init__.py`) is the only place that turns these dicts
+into `tlp_pb2` messages and emits them.
 
 All dict shapes mirror the openai Python SDK v1's `.model_dump()` output for
 the corresponding request kwargs / response objects, e.g.:
@@ -21,10 +22,12 @@ the corresponding request kwargs / response objects, e.g.:
 
 from __future__ import annotations
 
-import hashlib
 import json
+import math
 import time
 from typing import Any
+
+from tracelens_core import canonical
 
 # ---------------------------------------------------------------------------
 # Client defaults (SPEC_2 §7.2 model row: "all sampling params post-default-
@@ -50,15 +53,27 @@ _NOT_GIVEN_SENTINELS = (None,)
 
 
 def _canonical_bytes(value: Any) -> bytes:
-    """Stable JSON bytes for hashing (sorted keys, compact separators). This
-    module cannot depend on `tracelens_core.canonical` (RFC 8785) — that
-    would pull in the tracelens_core package as a hard import for a module
-    whose entire purpose is being importable/testable without ANY tracelens
-    or openai package present. `__init__.py` recomputes the real RFC 8785
-    digest via `tracelens_core.canonical` when it builds the actual `Value`;
-    this helper is only used for `cumulative_digest`-shaped test fixtures
-    inside this module's own doctests/tests, kept for symmetry."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    """RFC 8785 bytes for stream coalescing; fall back to JSON-safe bytes."""
+    try:
+        return canonical.canonicalize(value)
+    except (TypeError, ValueError):
+        return canonical.canonicalize(_json_safe(value))
+
+
+def _digest_json(value: Any) -> bytes:
+    return canonical.digest(_canonical_bytes(value))
+
+
+def _json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, list | tuple):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    return str(value)
 
 
 def resolve_request_params(request: dict[str, Any]) -> dict[str, Any]:
@@ -556,10 +571,7 @@ class StreamAccumulator:
         return [self._flush(delta_type=delta_type, delta_value=delta_value, now_ms=now_ms)]
 
     def _flush(self, *, delta_type: str, delta_value: Any, now_ms: float) -> dict[str, Any]:
-        digest_input = "".join(self._content_parts) + json.dumps(
-            self._tool_call_buffers, sort_keys=True, default=str
-        )
-        cumulative_digest = hashlib.sha256(digest_input.encode("utf-8")).digest()
+        cumulative_digest = _digest_json(self._digest_material())
         offset_ms = now_ms - (self._first_chunk_ms if self._first_chunk_ms is not None else now_ms)
 
         chunk_fields = {
@@ -586,10 +598,7 @@ class StreamAccumulator:
             # emit an empty final marker so downstream consumers can rely on
             # exactly one chunk event carrying final=True.
             pass
-        digest_input = "".join(self._content_parts) + json.dumps(
-            self._tool_call_buffers, sort_keys=True, default=str
-        )
-        cumulative_digest = hashlib.sha256(digest_input.encode("utf-8")).digest()
+        cumulative_digest = _digest_json(self._digest_material())
         offset_ms = now_ms - (self._first_chunk_ms if self._first_chunk_ms is not None else now_ms)
         chunk_fields = {
             "ordinal": self._ordinal,
@@ -603,6 +612,14 @@ class StreamAccumulator:
         self._ordinal += 1
         self._closed = True
         return chunk_fields
+
+    def _digest_material(self) -> dict[str, Any]:
+        return {
+            "content": "".join(self._content_parts),
+            "tool_calls": [
+                {**buf, "index": index} for index, buf in sorted(self._tool_call_buffers.items())
+            ],
+        }
 
     def finalize(self) -> dict[str, Any]:
         """Assemble the accumulated deltas into ModelResponse-shaped fields
@@ -822,7 +839,7 @@ class ResponsesStreamAccumulator:
 
     def _cumulative_digest(self) -> bytes:
         material = {"text": "".join(self._text_parts), "function_calls": self._function_calls}
-        return hashlib.sha256(_canonical_bytes(material)).digest()
+        return _digest_json(material)
 
 
 def now_ms() -> float:

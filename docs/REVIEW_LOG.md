@@ -105,3 +105,23 @@ V4 [minor] health finding_id hash via canonical.digest; Levenshtein 256-boundary
   equivalent logic); TLP-4003/4005 splits remain tracked in MILESTONE.
 Pre-approved deviations reconfirmed: Windows secrets-perm skip (documented);
 --live escape hatch not yet built (belongs to deferred harness rehydration).
+
+## A3 — A2 quick-fix pass (Codex, 2026-07-08)
+
+Before S3.3 planning, fixed the small correctness items from A2:
+
+- V1 fixed: OpenAI chat/responses and Anthropic streaming `cumulative_digest`
+  now use `tracelens_core.canonical`/RFC 8785 instead of local JSON dumping.
+  OpenAI golden fixtures regenerated deliberately. The adapter mapping modules
+  now declare `tracelens-core` as a direct dependency; the S1.6 isolation
+  constraint remains "no provider SDK / SDK runtime / proto message import,"
+  not "no core canonicalizer import."
+- V2 fixed: Experiments route/navigation now preserves Timeline's shared
+  `?span=` selection state when switching lenses/opening diffs or drafts.
+- V4 partially fixed: Health finding IDs now use canonical JSON digest material;
+  Levenshtein summary cap has an exact-boundary regression test. Finding IDs
+  are user-visible derived IDs and change shape from the prior colon-joined
+  hash input; no persistent finding cache exists.
+
+Still open from A2: V3 UX retrofit slice; `BoundaryPolicyClass` simulator cleanup;
+TLP-4003/4005 split items already tracked in `docs/MILESTONE.md`.

@@ -6,13 +6,13 @@ trace summaries, never persisted into events or summary rows.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 from google.protobuf.message import Message
+from tracelens_core import canonical
 from tracelens_core.generated.tlp.v2 import tlp_pb2
 
 from tracelens_server.rca.finding import ROUTER_NEAR_TIE_MARGIN, Evidence
@@ -607,9 +607,14 @@ def _answer(findings: list[dict[str, Any]], trace_count: int) -> str:
 
 
 def _finding_id(project: str, rule_id: str, fingerprint: str) -> str:
-    digest = hashlib.sha256(
-        f"{HEALTH_RULES_VERSION}:{project}:{rule_id}:{fingerprint}".encode()
-    ).hexdigest()[:16]
+    digest = canonical.digest_json(
+        {
+            "rules_version": HEALTH_RULES_VERSION,
+            "project": project,
+            "rule_id": rule_id,
+            "fingerprint": fingerprint,
+        }
+    ).hex()[:16]
     return f"hlth_{digest}"
 
 

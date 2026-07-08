@@ -261,8 +261,8 @@ export function App() {
   const openDiff = useCallback((traceA: string, traceB: string) => {
     setCompareTraceId(traceB);
     diffMutation.mutate({ traceA, traceB });
-    navigate({ lens: "experiments", traceId: traceA, spanId: null });
-  }, [diffMutation.mutate, navigate]);
+    navigate({ lens: "experiments", traceId: traceA, spanId: route.spanId });
+  }, [diffMutation.mutate, navigate, route.spanId]);
 
   if (tracesQuery.isError) {
     return <ErrorState title="Could not load traces" message={errorMessage(tracesQuery.error)} />;
@@ -298,7 +298,7 @@ export function App() {
             setCompareTraceId(null);
             replayMutation.reset();
             diffMutation.reset();
-            navigate({ lens: "experiments", traceId: selectedTraceId, spanId: null });
+            navigate({ lens: "experiments", traceId: selectedTraceId, spanId: route.spanId });
           }}
         >
           Experiments
@@ -410,7 +410,7 @@ export function App() {
               setCompareTraceId(null);
               replayMutation.reset();
               diffMutation.reset();
-              navigate({ lens: "experiments", traceId: payload.trace_id, spanId: null });
+              navigate({ lens: "experiments", traceId: payload.trace_id, spanId: route.spanId });
             }}
           />
         ) : route.lens === "profiler" ? (

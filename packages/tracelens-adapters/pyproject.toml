@@ -2,7 +2,7 @@
 name = "tracelens-adapters"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["tracelens-sdk"]
+dependencies = ["tracelens-core", "tracelens-sdk"]
 
 [build-system]
 requires = ["hatchling"]

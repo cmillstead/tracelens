@@ -2,17 +2,21 @@
 
 Spec: SPEC_3 §11 `anthropic` row; SPEC_2 §7.2 `model` boundary row.
 
-This module deliberately imports neither `anthropic` nor `tracelens`. The
-adapter wrapper flattens provider SDK objects to plain dicts, then uses these
-functions to build real proto messages.
+This module deliberately imports neither `anthropic` nor `tracelens` SDK/proto
+messages. It does import `tracelens_core.canonical` so streaming digests use
+the one RFC 8785 canonicalizer required by SPEC_2. The adapter wrapper flattens
+provider SDK objects to plain dicts, then uses these functions to build real
+proto messages.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
+import math
 import time
 from typing import Any
+
+from tracelens_core import canonical
 
 CLIENT_DEFAULTS: dict[str, Any] = {
     "stream": False,
@@ -26,7 +30,26 @@ def now_ms() -> float:
 
 
 def _canonical_bytes(value: Any) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    try:
+        return canonical.canonicalize(value)
+    except (TypeError, ValueError):
+        return canonical.canonicalize(_json_safe(value))
+
+
+def _digest_json(value: Any) -> bytes:
+    return canonical.digest(_canonical_bytes(value))
+
+
+def _json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, list | tuple):
+        return [_json_safe(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    return str(value)
 
 
 def resolve_request_params(request: dict[str, Any]) -> dict[str, Any]:
@@ -374,7 +397,7 @@ class StreamAccumulator:
             "finish_reason": self._finish_reason,
             "usage": self._usage,
         }
-        return hashlib.sha256(_canonical_bytes(material)).digest()
+        return _digest_json(material)
 
     def _offset_ms(self, now_ms: float) -> float:
         first = self._first_chunk_ms if self._first_chunk_ms is not None else now_ms

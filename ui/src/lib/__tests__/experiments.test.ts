@@ -10,6 +10,7 @@ import {
   replayGateState,
   ultimateAncestor,
 } from "../experiments.ts";
+import { parseRouteUrl, routeHref } from "../routing.ts";
 
 function trace(id: string, replayOf: string | null, score: number | null, band: TraceSummary["band"]): TraceSummary {
   return {
@@ -82,6 +83,21 @@ test("experiment tree roots replay chains at ultimate ancestor", () => {
     ["grandchild", 2],
   ]);
   assert.equal(flat[1].sessions[0].id, "r1");
+});
+
+test("experiments route preserves Timeline span param", () => {
+  const parsed = parseRouteUrl("http://localhost/p/proj-1/experiments/trc-1?span=span-a");
+  assert.deepEqual(parsed, {
+    project: "proj-1",
+    traceId: "trc-1",
+    lens: "experiments",
+    spanId: "span-a",
+  });
+  assert.equal(routeHref(parsed), "/p/proj-1/experiments/trc-1?span=span-a");
+  assert.equal(
+    routeHref({ ...parsed, lens: "traces" }),
+    "/p/proj-1/traces/trc-1?span=span-a",
+  );
 });
 
 test("diff helpers format deltas for summary cards", () => {

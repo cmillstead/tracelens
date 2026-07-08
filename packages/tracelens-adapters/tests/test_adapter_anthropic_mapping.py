@@ -6,7 +6,10 @@ dicts shaped like Anthropic SDK `.model_dump()` payloads.
 
 from __future__ import annotations
 
+import math
+
 from tracelens_adapters.anthropic import mapping
+from tracelens_core import canonical
 
 
 def test_request_to_model_request_fields_with_tools_and_cache_flags():
@@ -164,7 +167,28 @@ def test_stream_accumulator_assembles_text_tool_use_and_cache_usage():
     fields = acc.finalize()
 
     assert final["final"] is True
+    assert final["cumulative_digest"] == canonical.digest_json(
+        {
+            "blocks": [
+                {"type": "text", "text": "Hello"},
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "get_weather",
+                    "input": {"location": "Boston"},
+                },
+            ],
+            "finish_reason": "tool_use",
+            "usage": {"input_tokens": 30, "cache_read_input_tokens": 7, "output_tokens": 9},
+        }
+    )
     assert fields["finish_reason"] == "tool_use"
     assert fields["usage"] == {"tokens_in": 30, "tokens_out": 9, "tokens_cached": 7}
     assert fields["output_content"]["content"][0]["text"] == "Hello"
     assert fields["tool_calls"][0]["arguments"] == {"location": "Boston"}
+
+
+def test_stream_digest_fallback_handles_non_json_values_without_crashing():
+    digest = mapping._digest_json({"value": math.inf, "raw": object()})
+    assert isinstance(digest, bytes)
+    assert len(digest) == 32
