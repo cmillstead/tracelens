@@ -66,3 +66,42 @@ Findings (required follow-ups, recorded in MILESTONE):
    exact drift the "do NOT lose" convention exists to catch.
 3. FOLLOW-UP: SDK should auto-spool when TRACELENS_SANDBOX=1 so arbitrary apps run
    under the harness without manual FileTransport wiring (demos currently hand-wire).
+
+## A2 — Full vision audit (planner session, 2026-07-05)
+
+Scope: entire repo vs CLAUDE.md rules, all plan-review amendments, UX_PRINCIPLES.
+Gates at audit time: 512 py tests, verify-gate 4 bundles unskipped, golden-check
+(openai+litellm), 39 UI core tests, lint/codegen clean. Two parallel auditors
+(backend 14P/5p/1F; UI 8P/5p/3F). Process history clean: reviews precede
+implementations; S2.4 revert+redo on record.
+
+### VERDICT: vision intact at the core; fix list below.
+The moat mechanics are correct AND tested: canonical event ordering, replay
+WRITE/EXTERNAL-never-live with byte-derived ledger serving + new_sample marking,
+secrets hygiene (no env fallback, symlink refusal, no key leakage found), budget
+guard (conservative unknown-model projection, per-attempt recheck, TLP-4093),
+S2.4 diff caps verbatim, S3.2 health amendments verbatim (no health_score, replay
+exclusion with the 10-replay test, shared 0.05 constant), hostile-content posture
+clean (zero innerHTML/dangerouslySetInnerHTML), tokens discipline clean, mirror
+principle honored, experiment-tree ancestor walk tested.
+
+### FIX LIST (priority order)
+V1 [FAIL, correctness] Second canonicalizer: adapters' streaming cumulative_digest
+  uses json.dumps(sort_keys) not RFC 8785 (openai/mapping.py:52-61 + anthropic
+  equivalent), written into REAL ModelStreamChunk events; docstring falsely claims
+  test-only. Rule 8 violation that will corrupt future stream verification.
+  Fix: route through tracelens_core.canonical; regenerate goldens DELIBERATELY
+  (cumulative_digest values change); correct the docstring.
+V2 [FAIL, contract] Experiments lens drops ?span= context (routing.ts routeHref
+  omits span for experiments; App.tsx call sites hardcode spanId:null). Wire it.
+V3 [FAIL, UX retrofit — one slice]: answer strips for Timeline/Profiler/Experiments
+  (only Health complies); glossary expansion beyond Health (band names,
+  determinism/effect/capture chips in Inspector Overview) + coverage test;
+  metric comparators (UX_PRINCIPLES §4 — "$0.21" appears verbatim-naked);
+  "new sample" wording at the model-re-execution moment (P1); explicit 90+
+  clean-state copy (P2); parallelism candidate -> view-both-spans next step (P4).
+V4 [minor] health finding_id hash via canonical.digest; Levenshtein 256-boundary
+  test; adopt BoundaryPolicyClass enum in simulator (currently dead code, ad hoc
+  equivalent logic); TLP-4003/4005 splits remain tracked in MILESTONE.
+Pre-approved deviations reconfirmed: Windows secrets-perm skip (documented);
+--live escape hatch not yet built (belongs to deferred harness rehydration).
