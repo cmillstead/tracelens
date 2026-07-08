@@ -6,6 +6,7 @@ export interface TraceListStats {
   errorRatePct: number;
   p95DurationMs: number | null;
   totalCostUsd: number;
+  worstCostUsd: number | null;
 }
 
 const ERROR_STATUSES = new Set<TraceStatus>(["ERROR", "TIMEOUT", "CANCELLED"]);
@@ -124,5 +125,43 @@ export function summarizeTraceSummaries(traces: TraceSummary[]): TraceListStats 
     errorRatePct: traces.length === 0 ? 0 : (errorCount / traces.length) * 100,
     p95DurationMs: percentile(durations, 95),
     totalCostUsd: traces.reduce((sum, trace) => sum + (Number.isFinite(trace.cost_usd) ? trace.cost_usd : 0), 0),
+    worstCostUsd: traces.reduce<number | null>((max, trace) => {
+      if (!Number.isFinite(trace.cost_usd)) return max;
+      return max === null ? trace.cost_usd : Math.max(max, trace.cost_usd);
+    }, null),
   };
+}
+
+export interface SearchPreset {
+  label: string;
+  tql: string;
+}
+
+export const SEARCH_PRESETS: SearchPreset[] = [
+  { label: "Failures", tql: "status = failure" },
+  { label: "Slow >5s", tql: "duration_ms > 5s" },
+  { label: "Expensive >$1", tql: "cost_usd > $1" },
+  { label: "Model switches", tql: "model_count > 1" },
+  { label: "Failed validations", tql: "has(validation, passed = false)" },
+  { label: "Retrieval empty", tql: "has(retrieval, post_filter_count = 0)" },
+  { label: "Replay-ready failures", tql: 'status = failure and score >= 90 and band = "sound"' },
+  {
+    label: "Hallucination candidates",
+    tql: 'tag = "hallucination_candidate" or has(validation, validator = "llm_judge" and passed = false)',
+  },
+];
+
+function formatCost(value: number | null | undefined): string {
+  if (!value) return "$0";
+  return value < 0.01 ? `$${value.toFixed(4)}` : `$${value.toFixed(2)}`;
+}
+
+export function searchAnswer(stats: TraceListStats, activeQuery: string, hasMore = false): string {
+  if (!activeQuery.trim()) {
+    return `${stats.count} traces shown - ${stats.errorCount} failed, worst cost ${formatCost(stats.worstCostUsd)}.`;
+  }
+  if (hasMore) {
+    return `Showing first ${stats.count} matches - ${stats.errorCount} failed on this page.`;
+  }
+  return `${stats.count} traces match - ${stats.errorCount} failed, worst cost ${formatCost(stats.worstCostUsd)}.`;
 }

@@ -9,6 +9,7 @@ import datetime
 
 import pytest
 from tracelens_core.generated.tlp.v2 import tlp_pb2
+from tracelens_server.search.compiler import compile_tql
 from tracelens_server.storage.extract import EnrichedEvent
 from tracelens_server.storage.sqlite import SQLiteTraceStore, connect
 
@@ -196,9 +197,24 @@ async def test_delete_traces_removes_events_and_summary(store):
     assert events == []
 
 
-async def test_search_aggregate_apply_retention_are_stubs(store):
-    with pytest.raises(NotImplementedError):
-        await store.search("proj-1", compiled_tql=None, cursor=None, limit=10)
+async def test_search_runs_compiled_tql(store):
+    conn = store._conn
+    await conn.execute(
+        "INSERT INTO traces (trace_id, project_id, started_at, status) VALUES "
+        "('trc-search', 'proj-1', '2026-01-01T00:00:00+00:00', 'SUCCESS')"
+    )
+    await conn.commit()
+
+    page = await store.search(
+        "proj-1",
+        compiled_tql=compile_tql('status = "SUCCESS"'),
+        cursor=None,
+        limit=10,
+    )
+    assert [item["trace_id"] for item in page["items"]] == ["trc-search"]
+
+
+async def test_aggregate_apply_retention_are_stubs(store):
     with pytest.raises(NotImplementedError):
         await store.aggregate("proj-1", agg=None)
     with pytest.raises(NotImplementedError):

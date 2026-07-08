@@ -126,6 +126,7 @@ test("profiler route shares Timeline span param", () => {
     traceId: "trc-1",
     lens: "profiler",
     spanId: "span-model",
+    searchQuery: null,
   });
   assert.equal(
     routeHref({ ...parsed, lens: "traces" }),

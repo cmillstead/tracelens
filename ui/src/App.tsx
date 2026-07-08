@@ -9,6 +9,7 @@ import { ScoreRing } from "./components/ScoreRing.tsx";
 import { TimelineCanvas } from "./components/TimelineCanvas.tsx";
 import { TraceList } from "./components/TraceList.tsx";
 import {
+  ApiRequestError,
   createDiff,
   createReplay,
   getHealth,
@@ -18,12 +19,14 @@ import {
   listReplays,
   listTraces,
   liveUrl,
+  searchTraces,
+  validateSearch,
 } from "./lib/api.ts";
 import type { ReplayCreatePayload, TlpEvent, TraceSummary } from "./lib/api-types.ts";
 import { parseRouteUrl, routeHref, type RouteState } from "./lib/routing.ts";
 import { timelineAnswer } from "./lib/timeline.ts";
 import { buildTraceModel, firstNavigableTraceId, normalizeTlpEvent } from "./lib/trace-model.ts";
-import { filterTraceSummaries, summarizeTraceSummaries } from "./lib/trace-list.ts";
+import { SEARCH_PRESETS, summarizeTraceSummaries, type SearchPreset } from "./lib/trace-list.ts";
 import { resolveThemeMode, useUiPrefs, type ThemeMode } from "./lib/ui-store.ts";
 
 const THEME_OPTIONS = [
@@ -200,13 +203,56 @@ export function App() {
   });
 
   const traces = tracesQuery.data?.data ?? [];
-  const [traceFilter, setTraceFilter] = useState("");
+  const activeSearch = route.searchQuery?.trim() ?? "";
+  const [traceFilter, setTraceFilter] = useState(activeSearch);
+  const [searchValidation, setSearchValidation] = useState<{
+    message: string;
+    position: number | null;
+  } | null>(null);
   const [compareTraceId, setCompareTraceId] = useState<string | null>(null);
   const [experimentDraft, setExperimentDraft] = useState<ReplayCreatePayload | null>(null);
   const [selectedHealthFindingId, setSelectedHealthFindingId] = useState<string | null>(null);
-  const visibleTraces = useMemo(() => filterTraceSummaries(traces, traceFilter), [traceFilter, traces]);
+
+  useEffect(() => {
+    setTraceFilter(activeSearch);
+  }, [activeSearch]);
+
+  useEffect(() => {
+    const tql = traceFilter.trim();
+    if (!tql) {
+      setSearchValidation(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      validateSearch(route.project, tql, controller.signal)
+        .then(() => setSearchValidation(null))
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof ApiRequestError && error.code === "TLP-4004") {
+            const position =
+              typeof error.details?.position === "number" ? error.details.position : null;
+            setSearchValidation({ message: error.message, position });
+          } else {
+            setSearchValidation({ message: errorMessage(error), position: null });
+          }
+        });
+    }, 250);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [route.project, traceFilter]);
+
+  const searchQuery = useQuery({
+    queryKey: ["search", route.project, activeSearch],
+    queryFn: ({ signal }) => searchTraces(route.project, activeSearch, signal),
+    enabled: activeSearch.length > 0,
+  });
+
+  const visibleTraces = activeSearch ? searchQuery.data?.data ?? [] : traces;
   const traceStats = useMemo(() => summarizeTraceSummaries(visibleTraces), [visibleTraces]);
-  const selectedTraceId = route.traceId ?? visibleTraces[0]?.trace_id ?? (traceFilter.trim() ? null : traces[0]?.trace_id ?? null);
+  const selectedTraceId = route.traceId ?? visibleTraces[0]?.trace_id ?? (activeSearch ? null : traces[0]?.trace_id ?? null);
   const detailQuery = useQuery({
     queryKey: ["trace", route.project, selectedTraceId],
     queryFn: ({ signal }) => getTrace(route.project, selectedTraceId!, signal),
@@ -264,6 +310,18 @@ export function App() {
     diffMutation.mutate({ traceA, traceB });
     navigate({ lens: "experiments", traceId: traceA, spanId: route.spanId });
   }, [diffMutation.mutate, navigate, route.spanId]);
+
+  const submitSearch = useCallback(() => {
+    if (searchValidation) return;
+    const next = traceFilter.trim();
+    navigate({ searchQuery: next || null, traceId: null, spanId: null });
+  }, [navigate, searchValidation, traceFilter]);
+
+  const selectSearchPreset = useCallback((preset: SearchPreset) => {
+    setTraceFilter(preset.tql);
+    setSearchValidation(null);
+    navigate({ searchQuery: preset.tql, traceId: null, spanId: null });
+  }, [navigate]);
 
   if (tracesQuery.isError) {
     return <ErrorState title="Could not load traces" message={errorMessage(tracesQuery.error)} />;
@@ -338,8 +396,16 @@ export function App() {
         totalTraceCount={traces.length}
         filter={traceFilter}
         stats={traceStats}
+        searchActive={activeSearch.length > 0}
+        searchHasMore={Boolean(searchQuery.data?.cursor)}
+        validationError={searchValidation?.message ?? null}
+        validationPosition={searchValidation?.position ?? null}
+        searchError={searchQuery.isError ? errorMessage(searchQuery.error) : null}
+        presets={SEARCH_PRESETS}
         selectedTraceId={selectedTraceId}
         onFilterChange={setTraceFilter}
+        onFilterSubmit={submitSearch}
+        onPresetSelect={selectSearchPreset}
         onSelect={(traceId) => {
           setCompareTraceId(null);
           replayMutation.reset();

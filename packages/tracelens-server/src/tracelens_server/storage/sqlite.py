@@ -61,6 +61,12 @@ _EVENT_COLUMNS = [
     "sdk",
     "replay_of",
     "served_from_ledger",
+    "finish_reason",
+    "router_chosen",
+    "validation_passed",
+    "validation_validator",
+    "retrieval_post_filter_count",
+    "retrieval_threshold",
 ]
 
 _INSERT_SQL = (
@@ -522,17 +528,37 @@ class SQLiteTraceStore:
         return cursor.rowcount if cursor.rowcount is not None else 0
 
     async def search(self, project: str, compiled_tql: Any, cursor: str | None, limit: int) -> Any:
-        """Spec: SPEC_4 §13.1, §14 (POST /search). Deferred: TQL compilation
-        (search/fields.py whitelisted-parameter compiler) is out of scope for
-        S1.4 "part a" (server foundation) -- docs/MILESTONE.md tracks TQL
-        search as later S1.4/S1.7 work alongside the `search` package stub.
+        """Runs a compiled TQL query over derived trace summaries.
+
+        `compiled_tql` is produced by tracelens_server.search.compiler and
+        already contains only whitelisted SQL identifiers plus bound values.
+        Cursor pagination matches list_traces: (started_at, trace_id)
+        descending.
         """
-        raise NotImplementedError(
-            "Spec: SPEC_4 §13.1 TraceStore.search -- requires the TQL "
-            "compiler (search/fields.py) to produce parameterized queries "
-            "over whitelisted fields (CLAUDE.md rule 10); not in scope for "
-            "S1.4 part a (server foundation: ingest/store/blobs only)."
+        clauses = ["project_id = ?", f"({compiled_tql.where_sql})"]
+        params: list[Any] = [project, *compiled_tql.params]
+
+        if cursor:
+            started_at, trace_id = _decode_cursor(cursor)
+            clauses.append("(started_at < ? OR (started_at = ? AND trace_id < ?))")
+            params.extend([started_at, started_at, trace_id])
+
+        query = (
+            f"SELECT * FROM traces WHERE {' AND '.join(clauses)} "
+            f"ORDER BY started_at DESC, trace_id DESC LIMIT ?"
         )
+        params.append(limit)
+
+        result = await self._conn.execute(query, params)
+        rows = await result.fetchall()
+        items = [dict(row) for row in rows]
+
+        next_cursor = None
+        if len(items) == limit and items:
+            last = items[-1]
+            next_cursor = _encode_cursor(last["started_at"], last["trace_id"])
+
+        return {"items": items, "cursor": next_cursor}
 
     async def aggregate(self, project: str, agg: Any) -> Any:
         """Spec: SPEC_4 §13.1, §14 (POST /aggregate). Deferred alongside

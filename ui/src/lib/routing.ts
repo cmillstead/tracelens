@@ -5,6 +5,7 @@ export interface RouteState {
   traceId: string | null;
   lens: Lens;
   spanId: string | null;
+  searchQuery: string | null;
 }
 
 export const DEFAULT_PROJECT = "proj-1";
@@ -32,7 +33,13 @@ export function parseRouteUrl(href: string): RouteState {
       : lens === "health"
         ? url.searchParams.get("trace")
       : null;
-  return { project, traceId, lens, spanId: url.searchParams.get("span") };
+  return {
+    project,
+    traceId,
+    lens,
+    spanId: url.searchParams.get("span"),
+    searchQuery: url.searchParams.get("q"),
+  };
 }
 
 export function routeHref(route: RouteState): string {
@@ -51,5 +58,6 @@ export function routeHref(route: RouteState): string {
   const params = new URLSearchParams();
   if (route.lens === "health" && route.traceId) params.set("trace", route.traceId);
   if (route.spanId) params.set("span", route.spanId);
+  if (route.searchQuery) params.set("q", route.searchQuery);
   return `${path}${params.size ? `?${params.toString()}` : ""}`;
 }

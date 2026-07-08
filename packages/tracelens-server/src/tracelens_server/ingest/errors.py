@@ -28,6 +28,7 @@ from __future__ import annotations
 TLP_4001 = "TLP-4001"  # envelope failed validation
 TLP_4002 = "TLP-4002"  # invalid timestamp/lamport
 TLP_4003 = "TLP-4003"  # event exceeds wire limit (CAS required) -- dual-purposed, see module doc
+TLP_4004 = "TLP-4004"  # TQL parse error
 TLP_4005 = "TLP-4005"  # blob closure incomplete (freeze) -- reused for write-time integrity
 TLP_4029 = "TLP-4029"  # rate/plan limit; Retry-After set
 TLP_4031 = "TLP-4031"  # band insufficient for requested replay/freeze mode
@@ -48,5 +49,8 @@ class IngestError(Exception):
         self.http_status = http_status
 
 
-def error_body(code: str, message: str) -> dict:
-    return {"error": {"code": code, "message": message}}
+def error_body(code: str, message: str, details: dict | None = None) -> dict:
+    error = {"code": code, "message": message}
+    if details:
+        error["details"] = details
+    return {"error": error}

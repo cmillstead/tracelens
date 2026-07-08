@@ -102,12 +102,27 @@ def extract_row(event: tlp_pb2.Event, received_at: str, cost_usd_override: float
 
     model: str | None = None
     provider: str | None = None
+    finish_reason: str | None = None
+    router_chosen: str | None = None
+    validation_passed: int | None = None
+    validation_validator: str | None = None
+    retrieval_post_filter_count: int | None = None
+    retrieval_threshold: float | None = None
     if body_type == "model_request":
         provider = event.model_request.provider or None
     elif body_type == "model_response":
         model = event.model_response.model_snapshot or None
+        finish_reason = event.model_response.finish_reason or None
         if cost_usd_override is not None:
             cost_usd = cost_usd_override
+    elif body_type == "router":
+        router_chosen = event.router.chosen or None
+    elif body_type == "validation":
+        validation_passed = int(event.validation.passed)
+        validation_validator = event.validation.validator or None
+    elif body_type == "retrieval_end":
+        retrieval_post_filter_count = event.retrieval_end.post_filter_count
+        retrieval_threshold = event.retrieval_end.threshold
 
     attributes_json = None
     if event.attributes:
@@ -158,6 +173,12 @@ def extract_row(event: tlp_pb2.Event, received_at: str, cost_usd_override: float
             else None
         ),
         "served_from_ledger": int(event.HasField("replay") and event.replay.served_from_ledger),
+        "finish_reason": finish_reason,
+        "router_chosen": router_chosen,
+        "validation_passed": validation_passed,
+        "validation_validator": validation_validator,
+        "retrieval_post_filter_count": retrieval_post_filter_count,
+        "retrieval_threshold": retrieval_threshold,
     }
 
 

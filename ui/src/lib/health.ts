@@ -48,6 +48,7 @@ export function evidenceHref(project: string, evidence: HealthEvidence): string 
     lens: "traces",
     traceId: evidence.trace_id,
     spanId: evidence.span_id || null,
+    searchQuery: null,
   });
 }
 

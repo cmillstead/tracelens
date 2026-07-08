@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S3.3 planning — RCA / fix-path lens
+**Active:** S3.3b — RCA / fix-path lens
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -34,6 +34,11 @@ non-replay traces, counts-only severity summary, consequence-first answer strip,
 bounded evidence/detail endpoints, stable finding IDs, replayable experiment
 drafts for threshold/router rules, glossary-backed UI chips, and Health rail route
 sharing Timeline trace/span deep-link state.
+S3.3a TQL search: SQLite whitelist compiler over trace summaries plus event hot
+columns, `/api/v2/projects/{project}/search` and `/search/validate`, parse-error
+details with suggestions, parameterized coercions for duration/money/relative time,
+SPEC_5 §20 presets, shareable `?q=` trace-list search, debounced validation, and
+search result answer strip.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -217,6 +222,26 @@ S3.2 items (reading list: SPEC_5 §18 + SPEC_6 §21.7 + UX_PRINCIPLES.md):
       replay; server-side replay gates remain authoritative
 - [x] Health, Timeline, and Experiments preserve context via shared `trace`/`span`
       route state
+
+S3.3a items (reading list: SPEC_5 §20 + SPEC_6 §21.2 + UX_PRINCIPLES.md):
+- [x] TQL compiler parses with `search/tql.lark`, compiles only whitelisted
+      `search/fields.py` entries, and binds every user value as SQL parameters
+- [x] SQLite search runs over `traces` plus `EXISTS` event subqueries and paginates
+      with the same `(started_at, trace_id)` cursor order as trace listing
+- [x] Additive event hot columns project SPEC_5 §20 searchable fields for
+      model finish reason, router choice, validation pass/validator, and retrieval
+      post-filter count/threshold; protobuf bodies are not treated as SQL JSON
+- [x] Value coercion covers durations, money, relative time, dates/strings, lists,
+      LIKE escaping for `%`/`_`, `model_count`, model/tag membership, boundary, and
+      `status = failure` / `passed = false` compatibility with the spec examples
+- [x] `POST /api/v2/projects/{project}/search` returns trace summaries and
+      `POST /search/validate` returns parse-only `ok` or `TLP-4004` details
+- [x] Trace-list UI uses server TQL search with plain editable input, debounced
+      validation, Enter/Run submission, SPEC_5 §20 preset dropdown, search result
+      answer strip, and shareable/back-navigable `?q=`
+- [x] Tests cover compiler coercion, parse suggestions/positions, supported
+      SPEC_5 §20 example queries, injection-as-values, cursor pagination, empty
+      results vs parse errors, route `?q=`, presets, and answer strip copy
 
 S2.5+ deferred:
 - Harnessed REHYDRATION: boundary interception in the child, ledger-served outputs,

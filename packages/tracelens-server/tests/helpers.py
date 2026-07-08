@@ -63,14 +63,53 @@ def make_event(
     elif body_type == "model_response":
         event.phase = tlp_pb2.END
         metrics = tlp_pb2.Metrics(
+            duration_ms=body_kwargs.get("duration_ms", 0),
+            cost_usd=body_kwargs.get("cost_usd", 0),
             tokens_in=body_kwargs.get("tokens_in", 100),
             tokens_out=body_kwargs.get("tokens_out", 50),
         )
         event.model_response.CopyFrom(
             tlp_pb2.ModelResponse(
-                result=tlp_pb2.BoundaryResult(status=tlp_pb2.SUCCESS, metrics=metrics),
+                result=tlp_pb2.BoundaryResult(
+                    status=body_kwargs.get("status", tlp_pb2.SUCCESS),
+                    metrics=metrics,
+                ),
                 model_snapshot=body_kwargs.get("model_snapshot", "claude-sonnet-4-5"),
+                finish_reason=body_kwargs.get("finish_reason", ""),
                 snapshot_unavailable_reason=body_kwargs.get("snapshot_unavailable_reason", ""),
+            )
+        )
+    elif body_type == "retrieval_end":
+        event.phase = tlp_pb2.END
+        event.retrieval_end.CopyFrom(
+            tlp_pb2.RetrievalEnd(
+                result=tlp_pb2.BoundaryResult(
+                    status=body_kwargs.get("status", tlp_pb2.SUCCESS),
+                ),
+                post_filter_count=body_kwargs.get("post_filter_count", 0),
+                threshold=body_kwargs.get("threshold", 0.0),
+            )
+        )
+    elif body_type == "router":
+        event.router.CopyFrom(
+            tlp_pb2.RouterDecision(
+                call=tlp_pb2.BoundaryCall(
+                    boundary_id=body_kwargs.get("boundary_id", "router:default")
+                ),
+                router_name=body_kwargs.get("router_name", "default"),
+                chosen=body_kwargs.get("chosen", "default"),
+                threshold=body_kwargs.get("threshold", 0.0),
+            )
+        )
+    elif body_type == "validation":
+        event.validation.CopyFrom(
+            tlp_pb2.Validation(
+                call=tlp_pb2.BoundaryCall(
+                    boundary_id=body_kwargs.get("boundary_id", "validation:default")
+                ),
+                validator=body_kwargs.get("validator", "json_schema"),
+                passed=body_kwargs.get("passed", True),
+                action_taken=body_kwargs.get("action_taken", "pass_through"),
             )
         )
     elif body_type == "checkpoint":
@@ -121,6 +160,8 @@ def make_event(
             tlp_pb2.WorkflowStart(
                 call=tlp_pb2.BoundaryCall(boundary_id="workflow:demo"),
                 workflow_name=body_kwargs.get("workflow_name", "demo"),
+                tags=body_kwargs.get("tags", []),
+                env=body_kwargs.get("env", ""),
                 start_checkpoint_id=body_kwargs.get("start_checkpoint_id", ""),
             )
         )

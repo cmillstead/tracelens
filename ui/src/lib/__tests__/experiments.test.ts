@@ -93,11 +93,21 @@ test("experiments route preserves Timeline span param", () => {
     traceId: "trc-1",
     lens: "experiments",
     spanId: "span-a",
+    searchQuery: null,
   });
   assert.equal(routeHref(parsed), "/p/proj-1/experiments/trc-1?span=span-a");
   assert.equal(
     routeHref({ ...parsed, lens: "traces" }),
     "/p/proj-1/traces/trc-1?span=span-a",
+  );
+});
+
+test("experiments route preserves search query param", () => {
+  const parsed = parseRouteUrl("http://localhost/p/proj-1/experiments/trc-1?span=span-a&q=status%20%3D%20failure");
+  assert.equal(parsed.searchQuery, "status = failure");
+  assert.equal(
+    routeHref({ ...parsed, lens: "traces" }),
+    "/p/proj-1/traces/trc-1?span=span-a&q=status+%3D+failure",
   );
 });
 

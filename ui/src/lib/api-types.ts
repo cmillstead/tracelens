@@ -3,7 +3,7 @@
  * until then, this file is the UI's contract and drift here is a bug. */
 
 export interface Envelope<T> { data: T; cursor: string | null }
-export interface ApiError { error: { code: string; message: string } }
+export interface ApiError { error: { code: string; message: string; details?: Record<string, unknown> } }
 
 export type Band = "sound" | "partial" | "experiment-only" | "observe";
 export type TraceStatus = "SUCCESS" | "ERROR" | "TIMEOUT" | "CANCELLED";
@@ -16,6 +16,10 @@ export interface TraceSummary {
   tags: string[]; env: string; session_id: string | null;
   replay_of: string | null; capture_mode: "OBSERVE" | "RECORD";
   score: number | null; band: Band | null;
+}
+
+export interface SearchValidateResponse {
+  ok: boolean;
 }
 
 export interface Deduction { code: string; points: number; detail: string }

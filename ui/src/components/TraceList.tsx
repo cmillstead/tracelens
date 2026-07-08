@@ -2,7 +2,8 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useRef } from "react";
 
 import type { TraceSummary } from "../lib/api-types.ts";
-import type { TraceListStats } from "../lib/trace-list.ts";
+import type { SearchPreset, TraceListStats } from "../lib/trace-list.ts";
+import { searchAnswer } from "../lib/trace-list.ts";
 import { ScoreRing } from "./ScoreRing.tsx";
 
 interface TraceListProps {
@@ -10,8 +11,16 @@ interface TraceListProps {
   totalTraceCount: number;
   filter: string;
   stats: TraceListStats;
+  searchActive: boolean;
+  searchHasMore: boolean;
+  validationError: string | null;
+  validationPosition: number | null;
+  searchError: string | null;
+  presets: SearchPreset[];
   selectedTraceId: string | null;
   onFilterChange: (value: string) => void;
+  onFilterSubmit: () => void;
+  onPresetSelect: (preset: SearchPreset) => void;
   onSelect: (traceId: string) => void;
 }
 
@@ -31,8 +40,16 @@ export function TraceList({
   totalTraceCount,
   filter,
   stats,
+  searchActive,
+  searchHasMore,
+  validationError,
+  validationPosition,
+  searchError,
+  presets,
   selectedTraceId,
   onFilterChange,
+  onFilterSubmit,
+  onPresetSelect,
   onSelect,
 }: TraceListProps) {
   const parentRef = useRef<HTMLDivElement | null>(null);
@@ -46,14 +63,43 @@ export function TraceList({
   return (
     <section className="trace-list" aria-label="Traces">
       <div className="trace-list__toolbar">
+        <select
+          aria-label="Search presets"
+          value=""
+          onChange={(event) => {
+            const preset = presets.find((item) => item.label === event.currentTarget.value);
+            if (preset) onPresetSelect(preset);
+          }}
+        >
+          <option value="">Presets</option>
+          {presets.map((preset) => (
+            <option key={preset.label} value={preset.label}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
         <input
           aria-label="TQL search"
-          placeholder="workflow contains checkout and band = sound"
+          placeholder='status = failure and duration_ms > 5s'
           value={filter}
           onChange={(event) => onFilterChange(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") onFilterSubmit();
+          }}
         />
-        <button type="button">Live update</button>
+        <button type="button" onClick={onFilterSubmit}>
+          Run
+        </button>
       </div>
+      {searchActive ? (
+        <p className="trace-list__answer">{searchAnswer(stats, filter, searchHasMore)}</p>
+      ) : null}
+      {validationError || searchError ? (
+        <div className="trace-list__error" role="alert">
+          <strong>{validationError ?? searchError}</strong>
+          {validationPosition !== null ? <small>character {validationPosition}</small> : null}
+        </div>
+      ) : null}
       <div className="trace-list__aggregate" aria-label="Trace aggregates">
         <span>
           <strong>{stats.count}</strong>

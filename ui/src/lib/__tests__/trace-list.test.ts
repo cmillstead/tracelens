@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { TraceSummary } from "../api-types.ts";
-import { filterTraceSummaries, summarizeTraceSummaries } from "../trace-list.ts";
+import { filterTraceSummaries, SEARCH_PRESETS, searchAnswer, summarizeTraceSummaries } from "../trace-list.ts";
 
 const trace = (overrides: Partial<TraceSummary>): TraceSummary => ({
   trace_id: "trc-1",
@@ -65,4 +65,18 @@ test("summarizes loaded trace rows for aggregate strip", () => {
   assert.equal(Math.round(stats.errorRatePct), 33);
   assert.equal(stats.p95DurationMs, 200);
   assert.equal(stats.totalCostUsd, 0.06);
+  assert.equal(stats.worstCostUsd, 0.03);
+  assert.equal(searchAnswer(stats, "status = failure"), "3 traces match - 1 failed, worst cost $0.03.");
+  assert.equal(
+    searchAnswer(stats, "status = failure", true),
+    "Showing first 3 matches - 1 failed on this page.",
+  );
+});
+
+test("search presets expose editable TQL strings", () => {
+  const byLabel = new Map(SEARCH_PRESETS.map((preset) => [preset.label, preset.tql]));
+  assert.equal(byLabel.get("Failures"), "status = failure");
+  assert.equal(byLabel.get("Slow >5s"), "duration_ms > 5s");
+  assert.equal(byLabel.get("Failed validations"), "has(validation, passed = false)");
+  assert.match(byLabel.get("Hallucination candidates") ?? "", /llm_judge/);
 });

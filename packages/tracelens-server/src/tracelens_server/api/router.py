@@ -22,6 +22,7 @@ from tracelens_server.lenses.health import HEALTH_TRACE_CAP, HealthTrace, build_
 from tracelens_server.lenses.profiler import build_profile_report
 from tracelens_server.replay.freeze import FreezeError, _bundle_public, freeze_trace
 from tracelens_server.replay.simulator import ReplayError, run_trace_replay
+from tracelens_server.search.compiler import TQLError, compile_tql, validate_tql
 
 router = APIRouter()
 
@@ -78,6 +79,43 @@ async def list_traces(
     page = await store.list_traces(project, filter=filter_dict, cursor=cursor, limit=limit)
     items = [summary_to_public_dict(item) for item in page["items"]]
     return JSONResponse(content={"data": items, "cursor": page["cursor"]})
+
+
+@router.post("/api/v2/projects/{project}/search")
+async def search_traces(project: str, request: Request) -> JSONResponse:
+    payload = await _request_json_object(request)
+    tql = str(payload.get("tql", ""))
+    cursor = payload.get("cursor")
+    limit = int(payload.get("limit") or 50)
+    try:
+        compiled = compile_tql(tql)
+    except TQLError as exc:
+        return JSONResponse(
+            status_code=400,
+            content=error_body(exc.code, exc.message, exc.details),
+        )
+    page = await request.app.state.store.search(
+        project,
+        compiled_tql=compiled,
+        cursor=str(cursor) if cursor else None,
+        limit=max(1, min(limit, 100)),
+    )
+    items = [summary_to_public_dict(item) for item in page["items"]]
+    return JSONResponse(content={"data": items, "cursor": page["cursor"]})
+
+
+@router.post("/api/v2/projects/{project}/search/validate")
+async def validate_search(project: str, request: Request) -> JSONResponse:
+    _ = project
+    payload = await _request_json_object(request)
+    try:
+        validate_tql(str(payload.get("tql", "")))
+    except TQLError as exc:
+        return JSONResponse(
+            status_code=400,
+            content=error_body(exc.code, exc.message, exc.details),
+        )
+    return JSONResponse(content={"data": {"ok": True}, "cursor": None})
 
 
 @router.get("/api/v2/projects/{project}/traces/{trace_id}")
@@ -344,6 +382,6 @@ async def get_meta(request: Request) -> JSONResponse:
         "version": version,
         "storage_backend": "sqlite",
         "tier": "oss-local",
-        "flags": {"tql": False, "replay": True, "diff": True, "cloud": False},
+        "flags": {"tql": True, "replay": True, "diff": True, "cloud": False},
     }
     return JSONResponse(content={"data": data, "cursor": None})

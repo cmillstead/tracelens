@@ -7,6 +7,7 @@ import type {
   ProfileReport,
   ReplayCreatePayload,
   ReplaySession,
+  SearchValidateResponse,
   ScoreResponse,
   TlpEvent,
   TraceSummary,
@@ -20,12 +21,14 @@ export interface TraceDetail {
 export class ApiRequestError extends Error {
   code: string;
   status: number;
+  details: Record<string, unknown> | null;
 
-  constructor(message: string, code: string, status: number) {
+  constructor(message: string, code: string, status: number, details: Record<string, unknown> | null = null) {
     super(message);
     this.name = "ApiRequestError";
     this.code = code;
     this.status = status;
+    this.details = details;
   }
 }
 
@@ -56,11 +59,36 @@ function apiError(payload: unknown, status: number): ApiRequestError {
   const apiPayload = payload as Partial<ApiError> | null;
   const code = apiPayload?.error?.code ?? `HTTP-${status}`;
   const message = apiPayload?.error?.message ?? `TraceLens API returned HTTP ${status}`;
-  return new ApiRequestError(message, code, status);
+  const details = apiPayload?.error?.details ?? null;
+  return new ApiRequestError(message, code, status, details);
 }
 
 export function listTraces(project: string, signal?: AbortSignal): Promise<Envelope<TraceSummary[]>> {
   return getJson(`/api/v2/projects/${encodeURIComponent(project)}/traces?limit=100`, signal);
+}
+
+export function searchTraces(
+  project: string,
+  tql: string,
+  signal?: AbortSignal,
+): Promise<Envelope<TraceSummary[]>> {
+  return postJson(
+    `/api/v2/projects/${encodeURIComponent(project)}/search`,
+    { tql, limit: 100 },
+    signal,
+  );
+}
+
+export function validateSearch(
+  project: string,
+  tql: string,
+  signal?: AbortSignal,
+): Promise<Envelope<SearchValidateResponse>> {
+  return postJson(
+    `/api/v2/projects/${encodeURIComponent(project)}/search/validate`,
+    { tql },
+    signal,
+  );
 }
 
 export function getTrace(

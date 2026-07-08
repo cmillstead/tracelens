@@ -40,13 +40,27 @@ EVENT_TYPE_FIELDS: dict[str, tuple[str, dict[str, str]]] = {
             "model": "col:model",
             "status": "col:status",
             "cost_usd": "col:metrics_cost_usd",
+            "finish_reason": "col:finish_reason",
         },
     ),
     "model_request": ("model_request", {"provider": "col:provider"}),
     "tool": ("tool_end", {"status": "col:status"}),
-    "retrieval": ("retrieval_end", {"status": "col:status"}),
-    "router": ("router", {}),
-    "validation": ("validation", {}),
+    "retrieval": (
+        "retrieval_end",
+        {
+            "status": "col:status",
+            "post_filter_count": "col:retrieval_post_filter_count",
+            "threshold": "col:retrieval_threshold",
+        },
+    ),
+    "router": ("router", {"chosen": "col:router_chosen"}),
+    "validation": (
+        "validation",
+        {
+            "passed": "col:validation_passed",
+            "validator": "col:validation_validator",
+        },
+    ),
     "memory": ("memory_op", {}),
     "cache": ("cache_op", {}),
     "state": ("state_change", {}),
@@ -56,11 +70,9 @@ EVENT_TYPE_FIELDS: dict[str, tuple[str, dict[str, str]]] = {
 }
 
 DEFERRED_EVENT_FIELDS: dict[str, tuple[str, ...]] = {
-    "model_call": ("provider", "finish_reason"),
+    "model_call": ("provider",),
     "tool": ("tool_name",),
-    "retrieval": ("post_filter_count", "threshold"),
-    "router": ("chosen", "strategy"),
-    "validation": ("passed", "validator"),
+    "router": ("strategy",),
     "memory": ("op", "hit"),
     "cache": ("hit",),
     "state": ("scope",),

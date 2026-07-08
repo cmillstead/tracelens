@@ -97,8 +97,8 @@ button {
 }
 
 .trace-list {
-  display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   border-right: 1px solid var(--border);
   background: var(--bg-raised);
   min-width: 0;
@@ -106,13 +106,14 @@ button {
 
 .trace-list__toolbar {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(86px, 0.45fr) minmax(0, 1fr) auto;
   gap: 8px;
   padding: 12px;
   border-bottom: 1px solid var(--border);
 }
 
-.trace-list__toolbar input {
+.trace-list__toolbar input,
+.trace-list__toolbar select {
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -121,9 +122,38 @@ button {
   padding: 8px 10px;
 }
 
+.trace-list__toolbar input {
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 .trace-list__toolbar button {
   border-color: var(--border);
   padding: 8px 10px;
+}
+
+.trace-list__answer,
+.trace-list__error {
+  margin: 0;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.trace-list__answer {
+  color: var(--text);
+  background: var(--bg);
+}
+
+.trace-list__error {
+  display: grid;
+  gap: 2px;
+  color: var(--failure);
+  background: var(--bg-raised);
+}
+
+.trace-list__error small {
+  color: var(--text-dim);
 }
 
 .trace-list__aggregate {
@@ -172,6 +202,8 @@ button {
 }
 
 .trace-list__body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
 }
 

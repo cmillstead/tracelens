@@ -71,6 +71,7 @@ test("health route preserves trace and span context", () => {
     traceId: "trc-1",
     lens: "health",
     spanId: "span-retrieval",
+    searchQuery: null,
   });
   assert.equal(routeHref(parsed), "/p/proj-1/health?trace=trc-1&span=span-retrieval");
   assert.equal(
