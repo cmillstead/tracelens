@@ -2,7 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { ProfileReport } from "../api-types.ts";
-import { flameWidthPct, formatMs, formatTokens, formatUsd, selectedProfileSpan } from "../profile.ts";
+import {
+  flameWidthPct,
+  formatMs,
+  formatTokens,
+  formatUsd,
+  profileAnswer,
+  profileMetricContext,
+  selectedProfileSpan,
+} from "../profile.ts";
 import { parseRouteUrl, routeHref } from "../routing.ts";
 
 const report: ProfileReport = {
@@ -103,6 +111,12 @@ test("profile helpers format bounded values and select stable fallback span", ()
   assert.equal(selectedProfileSpan(report, "model")?.span_id, "model");
   assert.equal(selectedProfileSpan(report, "missing")?.span_id, "root");
   assert.equal(flameWidthPct(report.flame[1], report), 80);
+  assert.equal(profileAnswer(report), "100% of this run's time went to checkout.");
+  assert.equal(profileMetricContext(report, "duration"), "100% in observed critical path");
+  assert.equal(profileMetricContext(report, "cost"), "100% from model");
+  assert.equal(profileMetricContext(report, "tokens"), "1200 in / 40 out");
+  assert.equal(profileMetricContext(report, "spans"), "1 boundary span");
+  assert.equal(profileMetricContext(report, "models"), "one model call");
 });
 
 test("profiler route shares Timeline span param", () => {

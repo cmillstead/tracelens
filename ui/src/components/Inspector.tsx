@@ -10,6 +10,7 @@ import {
 } from "../lib/payload.ts";
 import { bodyCaseOf } from "../lib/trace-model.ts";
 import type { Span } from "../lib/trace-model.ts";
+import { glossaryEntry } from "../lib/glossary.ts";
 
 interface InspectorProps {
   trace: TraceSummary | null;
@@ -59,10 +60,24 @@ function ValueMeta({ decoded }: { decoded: DecodedPayload }) {
     <div className="payload-meta">
       {meta.mediaType ? <span>{meta.mediaType}</span> : null}
       {meta.sizeBytes !== null ? <span>{meta.sizeBytes} bytes</span> : null}
-      {meta.captureIncomplete ? <span>capture incomplete</span> : null}
-      {meta.redactions.length > 0 ? <span>{meta.redactions.length} redactions</span> : null}
-      {meta.digest ? <span>sha256:{meta.digest.slice(0, 10)}</span> : null}
+      {meta.captureIncomplete ? <GlossaryChip term="capture incomplete" /> : null}
+      {meta.redactions.length > 0 ? <GlossaryChip term="redactions" label={`${meta.redactions.length} redactions`} /> : null}
+      {meta.digest ? <GlossaryChip term="digest" label={`sha256:${meta.digest.slice(0, 10)}`} /> : null}
     </div>
+  );
+}
+
+function chipTerm(value: string | undefined): string {
+  return (value ?? "").toLowerCase().replace(/_/g, "-");
+}
+
+function GlossaryChip({ term, label }: { term: string; label?: string }) {
+  const entry = glossaryEntry(term);
+  if (!entry) return <span>{label ?? term}</span>;
+  return (
+    <span className="glossary-chip" title={entry?.description ?? term}>
+      {label ?? entry?.label ?? term}
+    </span>
   );
 }
 
@@ -191,11 +206,11 @@ export function Inspector({ trace, events, selectedSpan }: InspectorProps) {
             <dt>Events</dt>
             <dd>{spanEvents.length}</dd>
             <dt>Determinism</dt>
-            <dd>{startEvent?.determinism ?? endEvent?.determinism ?? "--"}</dd>
+            <dd><GlossaryChip term={chipTerm(startEvent?.determinism ?? endEvent?.determinism)} label={startEvent?.determinism ?? endEvent?.determinism ?? "--"} /></dd>
             <dt>Effect</dt>
-            <dd>{startEvent?.effect ?? endEvent?.effect ?? "--"}</dd>
+            <dd><GlossaryChip term={chipTerm(startEvent?.effect ?? endEvent?.effect)} label={startEvent?.effect ?? endEvent?.effect ?? "--"} /></dd>
             <dt>Capture</dt>
-            <dd>{startEvent?.capture_mode ?? endEvent?.capture_mode ?? "--"}</dd>
+            <dd><GlossaryChip term={chipTerm(startEvent?.capture_mode ?? endEvent?.capture_mode)} label={startEvent?.capture_mode ?? endEvent?.capture_mode ?? "--"} /></dd>
           </dl>
         </section>
       ) : null}

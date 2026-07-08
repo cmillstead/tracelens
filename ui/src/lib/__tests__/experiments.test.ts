@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import type { DiffReport, ReplaySession, TraceSummary } from "../api-types.ts";
 import {
   buildExperimentTree,
+  experimentsAnswer,
   flattenExperimentTree,
   formatDelta,
   overrideSummary,
@@ -132,6 +133,46 @@ test("diff helpers format deltas for summary cards", () => {
   assert.equal(formatDelta(2, "ms"), "+2ms");
   assert.equal(formatDelta(-0.125), "-0.1250");
   assert.equal(formatDelta(null), "--");
+  assert.equal(
+    experimentsAnswer(trace("a", null, 95, "sound"), report, replayGateState(trace("a", null, 95, "sound"))),
+    "This experiment affected 2 spans and raised cost $0.25.",
+  );
+  assert.equal(
+    experimentsAnswer(
+      trace("a", null, 95, "sound"),
+      { ...report, summary: { ...report.summary, cost_usd: { a: 1, b: 1.004, delta: 0.004 } } },
+      replayGateState(trace("a", null, 95, "sound")),
+    ),
+    "This experiment affected 2 spans and raised cost $0.0040.",
+  );
+  assert.equal(
+    experimentsAnswer(
+      trace("a", null, 95, "sound"),
+      { ...report, summary: { ...report.summary, cost_usd: { a: 1, b: 1, delta: 0 } } },
+      replayGateState(trace("a", null, 95, "sound")),
+    ),
+    "This experiment affected 2 spans and left cost unchanged.",
+  );
+  assert.equal(
+    experimentsAnswer(null, null, replayGateState(null)),
+    "Select a trace to draft a replay experiment.",
+  );
+  assert.equal(
+    experimentsAnswer(trace("a", null, 95, "sound"), null, replayGateState(trace("a", null, 95, "sound"))),
+    "This trace is ready for replay experiments with server-enforced gates.",
+  );
+  assert.equal(
+    experimentsAnswer(trace("a", null, 75, "partial"), null, replayGateState(trace("a", null, 75, "partial"))),
+    "Model experiments are available, but state-sensitive edits may diverge.",
+  );
+  assert.equal(
+    experimentsAnswer(trace("a", null, null, null), null, replayGateState(trace("a", null, null, null))),
+    "Score is pending, so the server will decide which experiment modes are allowed.",
+  );
+  assert.equal(
+    experimentsAnswer(trace("a", null, 0, "observe"), null, replayGateState(trace("a", null, 0, "observe"))),
+    "This trace cannot run overrides; the server will reject unsafe replay modes.",
+  );
 });
 
 test("overrideSummary names model overrides but degrades safely", () => {

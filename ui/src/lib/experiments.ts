@@ -1,4 +1,5 @@
-import type { ReplaySession, TraceSummary } from "./api-types.ts";
+import type { DiffReport, ReplaySession, TraceSummary } from "./api-types.ts";
+import { formatUsd } from "./profile.ts";
 
 export type ReplayGateTone = "pending" | "blocked" | "warning" | "ready";
 
@@ -129,4 +130,25 @@ export function overrideSummary(overrides: string | null | undefined): string {
   } catch {
     return "custom replay";
   }
+}
+
+export function experimentsAnswer(
+  selectedTrace: TraceSummary | null,
+  diffReport: DiffReport | null,
+  gate: ReplayGateState,
+): string {
+  if (diffReport) {
+    const delta = diffReport.summary.cost_usd.delta;
+    const changed = diffReport.summary.spans.changed + diffReport.summary.spans.added + diffReport.summary.spans.removed;
+    const costPhrase =
+      delta === null || delta === 0
+        ? "left cost unchanged"
+        : `${delta < 0 ? "cut" : "raised"} cost ${formatUsd(Math.abs(delta))}`;
+    return `This experiment affected ${changed} ${changed === 1 ? "span" : "spans"} and ${costPhrase}.`;
+  }
+  if (!selectedTrace) return "Select a trace to draft a replay experiment.";
+  if (gate.tone === "blocked") return "This trace cannot run overrides; the server will reject unsafe replay modes.";
+  if (gate.tone === "pending") return "Score is pending, so the server will decide which experiment modes are allowed.";
+  if (gate.tone === "warning") return "Model experiments are available, but state-sensitive edits may diverge.";
+  return "This trace is ready for replay experiments with server-enforced gates.";
 }

@@ -21,6 +21,7 @@ import {
 } from "./lib/api.ts";
 import type { ReplayCreatePayload, TlpEvent, TraceSummary } from "./lib/api-types.ts";
 import { parseRouteUrl, routeHref, type RouteState } from "./lib/routing.ts";
+import { timelineAnswer } from "./lib/timeline.ts";
 import { buildTraceModel, firstNavigableTraceId, normalizeTlpEvent } from "./lib/trace-model.ts";
 import { filterTraceSummaries, summarizeTraceSummaries } from "./lib/trace-list.ts";
 import { resolveThemeMode, useUiPrefs, type ThemeMode } from "./lib/ui-store.ts";
@@ -423,6 +424,7 @@ export function App() {
           />
         ) : (
           <>
+            <p className="answer-strip">{timelineAnswer(trace, model)}</p>
             {detailQuery.isError ? (
               <div className="error-panel">
                 <strong>Could not load trace</strong>

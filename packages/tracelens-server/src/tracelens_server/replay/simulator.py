@@ -11,6 +11,7 @@ from tracelens_core.cost import compute_cost
 from tracelens_core.generated.tlp.v2 import tlp_pb2
 from tracelens_core.ids import new_ulid
 from tracelens_core.values import build_value_sync
+from tracelens_sandbox.contracts import BoundaryPolicyClass
 
 from tracelens_server.finalize import finalize_trace
 from tracelens_server.ingest.enrich import (
@@ -220,7 +221,7 @@ def _dirty_model_spans(events: list[tlp_pb2.Event], model_overrides: object) -> 
     model_spans = {
         event.span_id
         for event in events
-        if event.WhichOneof("body") in {"model_request", "model_response"}
+        if _boundary_policy_class(event) == BoundaryPolicyClass.MODEL
     }
     if "*" in model_overrides:
         return model_spans
@@ -232,6 +233,14 @@ def _dirty_model_spans(events: list[tlp_pb2.Event], model_overrides: object) -> 
         if event.span_id in model_overrides or boundary_id in model_overrides:
             dirty.add(event.span_id)
     return dirty
+
+
+def _boundary_policy_class(event: tlp_pb2.Event) -> BoundaryPolicyClass:
+    if event.WhichOneof("body") in {"model_request", "model_response"}:
+        return BoundaryPolicyClass.MODEL
+    if event.effect in {tlp_pb2.PURE, tlp_pb2.READ}:
+        return BoundaryPolicyClass.PURE_READ
+    return BoundaryPolicyClass.WRITE_EXTERNAL
 
 
 async def _execute_dirty_model_calls(

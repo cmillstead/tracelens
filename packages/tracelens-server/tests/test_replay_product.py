@@ -82,6 +82,21 @@ def _checkpoint_json(checkpoint_id: str = "ckpt-s2") -> tuple[str, bytes]:
     return encoded.decode("utf-8"), canonical.digest(encoded)
 
 
+def test_replay_simulator_uses_boundary_policy_classification():
+    model_event = make_event(body_type="model_request", effect=tlp_pb2.EXTERNAL)
+    pure_event = make_event(body_type="log", effect=tlp_pb2.PURE)
+    read_event = make_event(body_type="log", effect=tlp_pb2.READ)
+    write_event = make_event(body_type="log", effect=tlp_pb2.WRITE)
+
+    assert simulator._boundary_policy_class(model_event) == contracts.BoundaryPolicyClass.MODEL
+    assert simulator._boundary_policy_class(pure_event) == contracts.BoundaryPolicyClass.PURE_READ
+    assert simulator._boundary_policy_class(read_event) == contracts.BoundaryPolicyClass.PURE_READ
+    assert (
+        simulator._boundary_policy_class(write_event)
+        == contracts.BoundaryPolicyClass.WRITE_EXTERNAL
+    )
+
+
 def _sound_trace(trace_id: str = "trc-s2", project_id: str = "proj-1") -> list[tlp_pb2.Event]:
     checkpoint_json, checkpoint_digest = _checkpoint_json()
     model_span = "span-model-s2"

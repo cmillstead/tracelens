@@ -3,6 +3,7 @@ import { useMemo, useState } from "react";
 import type { DiffReport, ReplayCreatePayload, ReplaySession, ScoreResponse, TraceSummary } from "../lib/api-types.ts";
 import {
   buildExperimentTree,
+  experimentsAnswer,
   flattenExperimentTree,
   overrideSummary,
   replayGateState,
@@ -91,6 +92,7 @@ export function ExperimentsPanel({
           {scoreLoading ? "score loading" : gate.label}
         </span>
       </header>
+      <p className="answer-strip">{experimentsAnswer(selectedTrace, diffReport, gate)}</p>
 
       <div className="experiments-grid">
         <section className="replay-card">
@@ -154,6 +156,13 @@ export function ExperimentsPanel({
               {gate.tone === "pending" ? (
                 <p className="muted-copy">Score pending — server will decide.</p>
               ) : null}
+              {modelOverride.trim() ? (
+                <p className="muted-copy">
+                  Model overrides create new samples, not ledger-served replays.
+                </p>
+              ) : (
+                <p className="muted-copy">Ledger-served events stay byte-derived from the recording.</p>
+              )}
               {replayError ? (
                 <p className="api-error">
                   {replayErrorCode ? `${replayErrorCode}: ` : ""}

@@ -1,5 +1,13 @@
 import type { ProfileReport } from "../lib/api-types.ts";
-import { flameWidthPct, formatMs, formatTokens, formatUsd, spanLabel } from "../lib/profile.ts";
+import {
+  flameWidthPct,
+  formatMs,
+  formatTokens,
+  formatUsd,
+  profileAnswer,
+  profileMetricContext,
+  spanLabel,
+} from "../lib/profile.ts";
 
 interface ProfilerPanelProps {
   report: ProfileReport | null;
@@ -35,12 +43,13 @@ export function ProfilerPanel({
 
   return (
     <section className="profiler-panel" aria-label="Profiler">
+      <p className="answer-strip">{profileAnswer(report)}</p>
       <div className="profile-summary" aria-label="Profile summary">
-        <Metric label="Duration" value={formatMs(report.summary.duration_ms)} />
-        <Metric label="Cost" value={formatUsd(report.summary.cost_usd)} />
-        <Metric label="Tokens" value={formatTokens(report.summary.tokens_in + report.summary.tokens_out)} />
-        <Metric label="Spans" value={String(report.summary.span_count)} />
-        <Metric label="Models" value={String(report.summary.model_count)} />
+        <Metric label="Duration" value={formatMs(report.summary.duration_ms)} context={profileMetricContext(report, "duration")} />
+        <Metric label="Cost" value={formatUsd(report.summary.cost_usd)} context={profileMetricContext(report, "cost")} />
+        <Metric label="Tokens" value={formatTokens(report.summary.tokens_in + report.summary.tokens_out)} context={profileMetricContext(report, "tokens")} />
+        <Metric label="Spans" value={String(report.summary.span_count)} context={profileMetricContext(report, "spans")} />
+        <Metric label="Models" value={String(report.summary.model_count)} context={profileMetricContext(report, "models")} />
       </div>
 
       {report.meta.caveats.length > 0 ? (
@@ -150,15 +159,21 @@ export function ProfilerPanel({
               <p className="muted-copy">No candidates.</p>
             ) : (
               report.parallelism.map((candidate) => (
-                <button
+                <article
                   key={candidate.span_ids.join(":")}
-                  type="button"
-                  onClick={() => onSelectSpan(candidate.span_ids[0])}
+                  className="profile-candidate"
                 >
                   <strong>{candidate.span_ids.map((id) => spanLabel(report, id)).join(" -> ")}</strong>
                   <span>{formatMs(candidate.projected_saved_ms)}</span>
                   <small>{candidate.reason}</small>
-                </button>
+                  <div className="candidate-actions">
+                    {candidate.span_ids.slice(0, 2).map((spanId, index) => (
+                      <button key={spanId} type="button" onClick={() => onSelectSpan(spanId)}>
+                        View {index === 0 ? "first" : "second"} span
+                      </button>
+                    ))}
+                  </div>
+                </article>
               ))
             )}
           </div>
@@ -168,11 +183,12 @@ export function ProfilerPanel({
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+function Metric({ label, value, context }: { label: string; value: string; context: string }) {
   return (
     <span>
       <strong>{value}</strong>
       <small>{label}</small>
+      <em>{context}</em>
     </span>
   );
 }
