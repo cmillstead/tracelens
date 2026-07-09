@@ -125,3 +125,48 @@ Before S3.3 planning, fixed the small correctness items from A2:
 
 Still open from A2: V3 UX retrofit slice; `BoundaryPolicyClass` simulator cleanup;
 TLP-4003/4005 split items already tracked in `docs/MILESTONE.md`.
+
+## A4 — S3.3b diff audit (planner session, 2026-07-09)
+
+Scope: uncommitted working tree implementing docs/plans/S3.3-PLAN.md §S3.3b per
+docs/plans/S3.3b-REVIEW.md. VERDICT: APPROVE with two pre-commit fixes.
+
+Amendment scorecard:
+- A1 (explicit confidence rank): code COMPLIES (SEVERITY_RANK/CONFIDENCE_RANK in
+  rca/finding.py, finding_sort_key never string-sorts) — but the required direct
+  rank-order TEST IS MISSING. No test builds same-severity findings across
+  confidences and asserts certain>likely>possible order; none asserts the
+  severity case where string sort actually fails ("info" < "warning"
+  alphabetically but warning must rank first). FIX BEFORE COMMIT.
+- A2 (cache): COMPLIES. OrderedDict LRU capped at RCA_CACHE_MAX=128, key =
+  (trace_id, RULES_VERSION, event_count, question, replay_signature), deepcopy
+  both directions; late-event test present. GAP: `finalized` is NOT in the key,
+  yet R-UNTERMINATED severity/confidence, caveats, and the answer line all
+  depend on it. Safe only while score-set and workflow_end-append are atomic in
+  finalize. Add `finalized` to the key tuple. FIX BEFORE COMMIT.
+- A3 (deterministic headline): COMPLIES — server computes `answer` from
+  findings[0] after finding_sort_key sort; UI uses server answer verbatim.
+- A4 (finalization gating): COMPLIES — UI gates the RCA fetch on score
+  presence (score=0 handled); server independently caveats in-flight traces and
+  softens R-UNTERMINATED to info/possible; both tested.
+- A5 (R-TOOL-IGNORED confidence): COMPLIES — default possible; likely only with
+  finish_reason=length / targeted validation retries / missing tool schema
+  digest. Endorsed adaptation: "empty description" is not representable
+  (ToolSchemaRef has only name+schema), missing schema digest is the closest
+  observable proxy.
+
+Endorsed judgment calls: R-ERROR-CHAIN reports only the FIRST error in
+authoritative order (root-cause semantics, mirrors verifychain's
+first-divergence philosophy); R-LOOP emits one finding per trace from captured
+Value digests — no ad hoc hashing, rule 8 clean (the A2/V1 anti-pattern did not
+recur); evidence bounded (256-char values, cap 10 with honest evidence_count);
+findings render via React text nodes only (rule 9); derived-only, never
+persisted (rule 4); TLP-4040/TLP-4001 from the existing appendix (rule 14);
+?span= deep links confirmed through routing.ts; no new dependencies.
+
+Gates at audit time: server 538 passed; UI 46 passed under strip-types;
+verify-gate 4 passed (untouched); ruff clean; tsc clean.
+
+Housekeeping: .DS_Store and docs/.DS_Store are TRACKED from an old commit
+(gitignore can't help) and show as modified — `git rm --cached` both in this
+commit per the plan's own "do not stage .DS_Store" rule.

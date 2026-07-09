@@ -1,8 +1,11 @@
-import type { TraceSummary } from "./api-types.ts";
+import type { RcaReport, TraceSummary } from "./api-types.ts";
 import type { TraceModel } from "./trace-model.ts";
 import { formatMs } from "./profile.ts";
+import { rcaAnswer } from "./rca.ts";
 
-export function timelineAnswer(trace: TraceSummary | null, model: TraceModel): string {
+export function timelineAnswer(trace: TraceSummary | null, model: TraceModel, rcaReport: RcaReport | null = null): string {
+  const rca = rcaAnswer(rcaReport);
+  if (rca) return rca;
   if (!trace) return "Select a trace to inspect its recorded execution.";
   if (model.unterminated.length > 0) {
     return `${model.unterminated.length} ${plural(model.unterminated.length, "step")} did not finish, so timing is approximate.`;

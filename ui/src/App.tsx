@@ -19,6 +19,7 @@ import {
   listReplays,
   listTraces,
   liveUrl,
+  runRca,
   searchTraces,
   validateSearch,
 } from "./lib/api.ts";
@@ -298,6 +299,12 @@ export function App() {
   });
 
   const trace = detailQuery.data?.data.summary ?? traces.find((item) => item.trace_id === selectedTraceId) ?? null;
+  const traceFinalized = trace?.score !== null && trace?.score !== undefined;
+  const rcaQuery = useQuery({
+    queryKey: ["rca", route.project, selectedTraceId],
+    queryFn: ({ signal }) => runRca(route.project, selectedTraceId!, null, signal),
+    enabled: selectedTraceId !== null && route.lens === "traces" && traceFinalized,
+  });
   const events = detailQuery.data?.data.events ?? [];
   const normalized = useMemo(() => events.map(normalizeTlpEvent), [events]);
   const model = useMemo(() => buildTraceModel(normalized), [normalized]);
@@ -490,7 +497,7 @@ export function App() {
           />
         ) : (
           <>
-            <p className="answer-strip">{timelineAnswer(trace, model)}</p>
+            <p className="answer-strip">{timelineAnswer(trace, model, rcaQuery.data?.data ?? null)}</p>
             {detailQuery.isError ? (
               <div className="error-panel">
                 <strong>Could not load trace</strong>
@@ -523,7 +530,15 @@ export function App() {
                   </button>
                 ))}
               </section>
-              <Inspector trace={trace} events={events} selectedSpan={selectedSpan} />
+              <Inspector
+                trace={trace}
+                events={events}
+                selectedSpan={selectedSpan}
+                rcaReport={rcaQuery.data?.data ?? null}
+                rcaLoading={rcaQuery.isLoading}
+                rcaError={rcaQuery.error}
+                onSelectSpan={(spanId) => navigate({ spanId })}
+              />
             </div>
           </>
         )}

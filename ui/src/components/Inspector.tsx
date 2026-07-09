@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 
-import type { TlpEvent, TraceSummary } from "../lib/api-types.ts";
+import type { RcaReport, TlpEvent, TraceSummary } from "../lib/api-types.ts";
 import {
   chatMessagesFromPayload,
   collectProvenanceRefs,
@@ -11,14 +11,19 @@ import {
 import { bodyCaseOf } from "../lib/trace-model.ts";
 import type { Span } from "../lib/trace-model.ts";
 import { glossaryEntry } from "../lib/glossary.ts";
+import { findingTone, rcaFindingsForSpan } from "../lib/rca.ts";
 
 interface InspectorProps {
   trace: TraceSummary | null;
   events: TlpEvent[];
   selectedSpan: Span | null;
+  rcaReport?: RcaReport | null;
+  rcaLoading?: boolean;
+  rcaError?: unknown;
+  onSelectSpan?: (spanId: string) => void;
 }
 
-type InspectorTab = "overview" | "input" | "output" | "raw" | "provenance";
+type InspectorTab = "overview" | "input" | "output" | "raw" | "provenance" | "rca";
 
 const TABS = [
   { id: "overview", label: "Overview" },
@@ -26,6 +31,7 @@ const TABS = [
   { id: "output", label: "Output" },
   { id: "raw", label: "Raw" },
   { id: "provenance", label: "Provenance" },
+  { id: "rca", label: "RCA" },
 ] satisfies { id: InspectorTab; label: string }[];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -51,6 +57,10 @@ function valueLabel(value: unknown): string {
   if (value === null || value === undefined) return "";
   if (typeof value === "string") return value;
   return JSON.stringify(value, null, 2);
+}
+
+function errorLabel(error: unknown): string {
+  return error instanceof Error ? error.message : "RCA unavailable for this trace.";
 }
 
 function ValueMeta({ decoded }: { decoded: DecodedPayload }) {
@@ -161,7 +171,15 @@ function PayloadViewer({ value }: { value: unknown }) {
   );
 }
 
-export function Inspector({ trace, events, selectedSpan }: InspectorProps) {
+export function Inspector({
+  trace,
+  events,
+  selectedSpan,
+  rcaReport = null,
+  rcaLoading = false,
+  rcaError = null,
+  onSelectSpan,
+}: InspectorProps) {
   const [tab, setTab] = useState<InspectorTab>("overview");
   const spanEvents = useMemo(
     () => (selectedSpan ? events.filter((event) => event.span_id === selectedSpan.spanId) : []),
@@ -172,6 +190,10 @@ export function Inspector({ trace, events, selectedSpan }: InspectorProps) {
   const startBody = bodyOf(startEvent);
   const endBody = bodyOf(endEvent);
   const provenance = useMemo(() => collectProvenanceRefs(spanEvents), [spanEvents]);
+  const rcaFindings = useMemo(
+    () => rcaFindingsForSpan(rcaReport, selectedSpan?.spanId ?? null, (selectedSpan?.depth ?? 0) === 0),
+    [rcaReport, selectedSpan],
+  );
 
   return (
     <aside className="inspector" aria-label="Inspector">
@@ -248,6 +270,57 @@ export function Inspector({ trace, events, selectedSpan }: InspectorProps) {
                     {ref.kind} · {ref.field_path}
                     {ref.detail ? ` · ${ref.detail}` : ""}
                   </small>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
+      {tab === "rca" ? (
+        <section>
+          <h3>RCA</h3>
+          {rcaLoading ? (
+            <p className="inspector-empty">Loading RCA findings...</p>
+          ) : rcaError ? (
+            <p className="inspector-empty">{errorLabel(rcaError)}</p>
+          ) : !trace?.score && trace?.score !== 0 ? (
+            <p className="inspector-empty">Trace still running; RCA becomes stable after finalization.</p>
+          ) : rcaFindings.length === 0 ? (
+            <p className="inspector-empty">No RCA findings touch this span.</p>
+          ) : (
+            <div className="rca-list">
+              {rcaFindings.map((finding) => (
+                <article key={`${finding.rule_id}:${finding.evidence[0]?.span_id ?? "trace"}`}>
+                  <header>
+                    <strong>{finding.title || finding.rule_id}</strong>
+                    <span className={`gate-chip gate-chip--${findingTone(finding.severity)}`}>
+                      {finding.severity}
+                    </span>
+                  </header>
+                  <p>{finding.verdict}</p>
+                  <small>
+                    <GlossaryChip term="confidence" label={finding.confidence} /> ·{" "}
+                    <GlossaryChip term="rca rule" label={finding.rule_id} />
+                  </small>
+                  {finding.mechanism ? <p className="rca-mechanism">{finding.mechanism}</p> : null}
+                  {finding.suggestion ? <p className="rca-suggestion">{finding.suggestion}</p> : null}
+                  <div className="rca-evidence">
+                    {finding.evidence.map((evidence, index) => (
+                      <button
+                        key={`${finding.rule_id}:${evidence.span_id}:${evidence.field}:${index}`}
+                        type="button"
+                        onClick={() => evidence.span_id && onSelectSpan?.(evidence.span_id)}
+                        disabled={!evidence.span_id}
+                      >
+                        <span>{evidence.field}</span>
+                        <code>{evidence.span_id || "trace"}</code>
+                        <small>
+                          {valueLabel(evidence.value)}
+                          {evidence.comparison ? ` · ${evidence.comparison}` : ""}
+                        </small>
+                      </button>
+                    ))}
+                  </div>
                 </article>
               ))}
             </div>

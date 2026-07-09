@@ -79,6 +79,27 @@ def make_event(
                 snapshot_unavailable_reason=body_kwargs.get("snapshot_unavailable_reason", ""),
             )
         )
+    elif body_type == "tool_start":
+        event.phase = tlp_pb2.START
+        event.tool_start.CopyFrom(
+            tlp_pb2.ToolStart(
+                call=tlp_pb2.BoundaryCall(
+                    boundary_id=body_kwargs.get("boundary_id", "tool:default")
+                ),
+                tool_name=body_kwargs.get("tool_name", "default"),
+                tool_call_id=body_kwargs.get("tool_call_id", ""),
+                kind=body_kwargs.get("kind", "function"),
+            )
+        )
+    elif body_type == "tool_end":
+        event.phase = tlp_pb2.END
+        event.tool_end.CopyFrom(
+            tlp_pb2.ToolEnd(
+                result=tlp_pb2.BoundaryResult(
+                    status=body_kwargs.get("status", tlp_pb2.SUCCESS),
+                )
+            )
+        )
     elif body_type == "retrieval_end":
         event.phase = tlp_pb2.END
         event.retrieval_end.CopyFrom(

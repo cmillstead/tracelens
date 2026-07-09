@@ -516,7 +516,9 @@ button {
 .payload-viewer,
 .chat-payload,
 .doc-payload,
-.provenance-list {
+.provenance-list,
+.rca-list,
+.rca-evidence {
   display: grid;
   gap: 10px;
 }
@@ -548,13 +550,70 @@ button {
 
 .chat-message,
 .doc-row,
-.provenance-list article {
+.provenance-list article,
+.rca-list article {
   display: grid;
   gap: 7px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg-raised);
   padding: 10px;
+}
+
+.rca-list article header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rca-list article p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.rca-list article small {
+  color: var(--text-dim);
+}
+
+.rca-mechanism {
+  color: var(--text-dim);
+}
+
+.rca-suggestion {
+  color: var(--text);
+}
+
+.rca-evidence button {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  padding: 8px;
+  text-align: left;
+}
+
+.rca-evidence button:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.rca-evidence button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.rca-evidence span,
+.rca-evidence small {
+  color: var(--text-dim);
+}
+
+.rca-evidence code,
+.rca-evidence small {
+  overflow-wrap: anywhere;
+  font: 12px / 1.4 var(--font-mono);
 }
 
 .chat-message strong {

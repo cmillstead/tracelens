@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import type { TraceSummary } from "../api-types.ts";
+import type { RcaReport, TraceSummary } from "../api-types.ts";
 import { timelineAnswer } from "../timeline.ts";
 import type { TraceModel } from "../trace-model.ts";
 
@@ -93,4 +93,45 @@ test("timelineAnswer is generated from trace status and model rows", () => {
     timelineAnswer(trace, model({ unterminated: [model().rows[1]] })),
     "1 step did not finish, so timing is approximate.",
   );
+});
+
+test("timelineAnswer prefers deterministic RCA answer when findings exist", () => {
+  const rca: RcaReport = {
+    answer: "Likely cause: Retrieval returned no documents.",
+    summary: { trace_id: "trc-1", finding_count: 1, critical: 0, warning: 1, info: 0 },
+    findings: [
+      {
+        rule_id: "R-RETRIEVAL-THRESHOLD",
+        severity: "warning",
+        confidence: "likely",
+        question: "why_failed",
+        title: "Retrieval threshold filtered every candidate",
+        verdict: "Retrieval returned no documents.",
+        mechanism: "post_filter_count=0",
+        suggestion: null,
+        evidence_count: 1,
+        evidence: [
+          {
+            trace_id: "trc-1",
+            span_id: "retrieval",
+            field: "retrieval.threshold",
+            value: "0.4",
+            comparison: "below threshold",
+          },
+        ],
+      },
+    ],
+    meta: {
+      algorithm_version: "s3.3.trace-rca.v1",
+      rules_version: 1,
+      question: null,
+      event_count: 3,
+      cache_key_fields: ["trace_id", "rules_version", "event_count", "question"],
+      sort: { severity: { critical: 0 }, confidence: { certain: 0 } },
+      caveats: [],
+      caps: { cache_entries: 128 },
+    },
+  };
+
+  assert.equal(timelineAnswer(trace, model(), rca), rca.answer);
 });

@@ -1,6 +1,6 @@
 # Current Milestone
 
-**Active:** S3.3b — RCA / fix-path lens
+**Active:** S3.4 — next slice planning
 
 Done: S1.1 scaffold · S1.2 core (90 tests) · S1.3 SDK (224) · S1.4 local server (306) · S1.5 Timeline UI:
 ingest (protobuf EventBatch + JSON, 207 semantics), blobs, SQLite TraceStore, finalization
@@ -39,6 +39,12 @@ columns, `/api/v2/projects/{project}/search` and `/search/validate`, parse-error
 details with suggestions, parameterized coercions for duration/money/relative time,
 SPEC_5 §20 presets, shareable `?q=` trace-list search, debounced validation, and
 search result answer strip.
+S3.3b RCA / fix-path lens: deterministic trace-level RCA rule catalog,
+`POST /api/v2/projects/{project}/traces/{trace_id}/rca`, bounded LRU-derived
+report cache keyed by trace/rules/event count, explicit confidence sorting,
+bounded hostile-content-safe evidence, replay divergence surfacing from persisted
+session metadata, and Timeline/Inspector RCA answer surface without a new rail
+route.
 
 Known polish items (do NOT lose):
 - [x] SDK emits first-seen RegisterBoundary for its own built-ins where it can honestly
@@ -243,6 +249,26 @@ S3.3a items (reading list: SPEC_5 §20 + SPEC_6 §21.2 + UX_PRINCIPLES.md):
       SPEC_5 §20 example queries, injection-as-values, cursor pagination, empty
       results vs parse errors, route `?q=`, presets, and answer strip copy
 
+S3.3b items (reading list: SPEC_5 §18 + SPEC_6 §21.4 + UX_PRINCIPLES.md):
+- [x] RCA shared rule contract exposes explicit severity/confidence ranks,
+      bounded evidence serialization, and deterministic finding ordering
+- [x] V1 RCA rules cover provable trace-local evidence: error chain, retrieval
+      threshold, rerank wipeout, router threshold, tool ignored, model fallback,
+      validation retry storm, context overflow/output capped, unterminated spans,
+      loop-by-canonical-digest, and persisted replay divergence
+- [x] `POST /api/v2/projects/{project}/traces/{trace_id}/rca` is project-scoped,
+      validates canonical questions, returns `TLP-4040` for missing traces, and
+      reports an in-flight caveat instead of silently overclaiming
+- [x] RCA cache is LRU-capped and invalidates on event-count changes so late
+      finalization/re-finalization recomputes derived findings
+- [x] Timeline fetches RCA only for finalized traces, uses RCA for the answer
+      strip when findings exist, and leaves in-flight traces on summary copy
+- [x] Inspector adds an RCA tab scoped to the selected span, shows full-trace
+      findings on the root span, and evidence links update the shared `?span=`
+      Timeline selection state
+- [x] UI glossary covers RCA confidence/rule chips and helper tests cover
+      answer-strip determinism plus selected-span filtering
+
 S2.5+ deferred:
 - Harnessed REHYDRATION: boundary interception in the child, ledger-served outputs,
   clock/rng/uuid/input streams served from the ledger (SPEC_5 §16.3 step 5 / §16.5).
@@ -255,4 +281,4 @@ S2.5+ deferred:
 - Live tool/retrieval/memory replay and full-mode branch following beyond trace-only
   model replay
 
-Next: plan S3.3 RCA / fix-path lens; S1.7 polish backlog still tracked above.
+Next: plan S3.4; S1.7 polish backlog still tracked above.

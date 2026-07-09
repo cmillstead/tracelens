@@ -152,6 +152,55 @@ export interface HealthReport {
   };
 }
 
+export type RcaSeverity = "critical" | "warning" | "info";
+export type RcaConfidence = "possible" | "likely" | "certain" | string;
+
+export interface RcaEvidence {
+  trace_id: string;
+  span_id: string;
+  field: string;
+  value: unknown;
+  comparison?: string;
+}
+
+export interface RcaFinding {
+  rule_id: string;
+  severity: RcaSeverity;
+  confidence: RcaConfidence;
+  question: string;
+  title: string;
+  verdict: string;
+  mechanism: string;
+  suggestion: string | null;
+  evidence_count: number;
+  evidence: RcaEvidence[];
+}
+
+export interface RcaReport {
+  answer: string;
+  summary: {
+    trace_id: string;
+    finding_count: number;
+    critical: number;
+    warning: number;
+    info: number;
+  };
+  findings: RcaFinding[];
+  meta: {
+    algorithm_version: string;
+    rules_version: number;
+    question: string | null;
+    event_count: number;
+    cache_key_fields: string[];
+    sort: {
+      severity: Record<string, number>;
+      confidence: Record<string, number>;
+    };
+    caveats: string[];
+    caps: Record<string, number>;
+  };
+}
+
 export interface ReplaySession {
   id: string;
   original_trace: string;

@@ -12,6 +12,18 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     label: "Confidence",
     description: "How directly the recorded events prove the finding.",
   },
+  certain: {
+    label: "Certain",
+    description: "The recorded events directly prove this finding.",
+  },
+  likely: {
+    label: "Likely",
+    description: "The recorded events strongly point to this finding, with some caveat.",
+  },
+  possible: {
+    label: "Possible",
+    description: "The recorded events suggest this finding but do not prove it alone.",
+  },
   critical: {
     label: "Critical",
     description: "A finding that can block trustworthy replay or hide important behavior.",
@@ -108,6 +120,14 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     label: "Ledger replay",
     description: "Recorded boundary content was served back byte-for-byte from the replay ledger.",
   },
+  "rca finding": {
+    label: "RCA finding",
+    description: "A deterministic explanation candidate derived from this trace's recorded events.",
+  },
+  "rca rule": {
+    label: "RCA rule",
+    description: "A deterministic rule that maps recorded evidence to a bounded finding.",
+  },
 };
 
 export const REQUIRED_CHIP_TERMS = [
@@ -128,8 +148,13 @@ export const REQUIRED_CHIP_TERMS = [
   "capture incomplete",
   "redactions",
   "digest",
+  "certain",
+  "likely",
+  "possible",
   "new sample",
   "ledger replay",
+  "rca finding",
+  "rca rule",
 ] as const;
 
 export function glossaryEntry(term: string): GlossaryEntry | null {

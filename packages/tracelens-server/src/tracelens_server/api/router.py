@@ -20,6 +20,8 @@ from tracelens_server.finalize import summary_to_public_dict
 from tracelens_server.ingest.errors import TLP_4001, TLP_4040, error_body
 from tracelens_server.lenses.health import HEALTH_TRACE_CAP, HealthTrace, build_health_report
 from tracelens_server.lenses.profiler import build_profile_report
+from tracelens_server.lenses.rca import build_rca_report
+from tracelens_server.rca.finding import CANONICAL_QUESTIONS
 from tracelens_server.replay.freeze import FreezeError, _bundle_public, freeze_trace
 from tracelens_server.replay.simulator import ReplayError, run_trace_replay
 from tracelens_server.search.compiler import TQLError, compile_tql, validate_tql
@@ -177,6 +179,50 @@ async def get_trace_profile(project: str, trace_id: str, request: Request) -> JS
             content=error_body(TLP_4040, f"trace not found: {trace_id}"),
         )
     return JSONResponse(content={"data": build_profile_report(trace["events"]), "cursor": None})
+
+
+@router.post("/api/v2/projects/{project}/traces/{trace_id}/rca")
+async def get_trace_rca(project: str, trace_id: str, request: Request) -> JSONResponse:
+    payload = await _request_json_object(request)
+    question = payload.get("question")
+    if question is not None:
+        question = str(question)
+        if question not in CANONICAL_QUESTIONS:
+            return JSONResponse(
+                status_code=400,
+                content=error_body(
+                    TLP_4001,
+                    f"unknown RCA question: {question}",
+                    {"allowed": list(CANONICAL_QUESTIONS)},
+                ),
+            )
+    store = request.app.state.store
+    trace = await store.get_trace(project, trace_id)
+    if not trace["events"] and trace["summary"].get("event_count", 0) in (0, None):
+        return JSONResponse(
+            status_code=404,
+            content=error_body(TLP_4040, f"trace not found: {trace_id}"),
+        )
+    summary = summary_to_public_dict(trace["summary"])
+    replay_session = None
+    get_replay_by_result = getattr(store, "get_replay_session_by_result_trace", None)
+    if get_replay_by_result is not None:
+        replay_session = await get_replay_by_result(trace_id)
+    has_workflow_end = any(event.WhichOneof("body") == "workflow_end" for event in trace["events"])
+    finalized = summary.get("score") is not None and has_workflow_end
+    return JSONResponse(
+        content={
+            "data": build_rca_report(
+                project=project,
+                summary=summary,
+                events=trace["events"],
+                replay_session=replay_session,
+                question=question,
+                finalized=finalized,
+            ),
+            "cursor": None,
+        }
+    )
 
 
 @router.get("/api/v2/projects/{project}/health")

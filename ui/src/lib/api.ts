@@ -7,6 +7,7 @@ import type {
   ProfileReport,
   ReplayCreatePayload,
   ReplaySession,
+  RcaReport,
   SearchValidateResponse,
   ScoreResponse,
   TlpEvent,
@@ -120,6 +121,19 @@ export function getProfile(
 ): Promise<Envelope<ProfileReport>> {
   return getJson(
     `/api/v2/projects/${encodeURIComponent(project)}/traces/${encodeURIComponent(traceId)}/profile`,
+    signal,
+  );
+}
+
+export function runRca(
+  project: string,
+  traceId: string,
+  question: string | null = null,
+  signal?: AbortSignal,
+): Promise<Envelope<RcaReport>> {
+  return postJson(
+    `/api/v2/projects/${encodeURIComponent(project)}/traces/${encodeURIComponent(traceId)}/rca`,
+    { question },
     signal,
   );
 }
