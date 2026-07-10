@@ -1,0 +1,14 @@
+{
+  "profile_version": "0.1",
+  "participant_uri": "urn:tracelens",
+  "contract": {"uri": "urn:aic:contract:v0.1", "version": "0.1", "digest_profile": "sha256-raw-bytes-v1", "digest": "0e978e274e4a391501579b6c19524d0c2cd07758430814af4817654329b7c94c"},
+  "semantic_authority": ["urn:tracelens:artifact:execution-snapshot-bundle:v1", "urn:tracelens:receipt:replay:v1", "urn:tracelens:protocol:tlp:v2"],
+  "produces": [
+    {"kind_uri": "urn:tracelens:artifact:execution-snapshot-bundle:v1", "schema_uri": "urn:tracelens:schema:bundle-manifest:v1", "status": "IMPLEMENTED"},
+    {"kind_uri": "urn:tracelens:receipt:replay:v1", "schema_uri": "urn:tracelens:schema:replay-receipt:v1", "status": "SPECIFIED"}
+  ],
+  "accepts_receipts": [],
+  "trust_policy": {"consumer_configured_roots": true, "embedded_key_is_trust_root": false, "purpose_and_scope_required": true},
+  "conformance": {"suite_version": "0.1", "status": "PASS", "command": "../assurance-interchange-contract/.venv/bin/aic conformance --adoption ASSURANCE_ADOPTION.json"},
+  "independence": {"requires_network_kernel": false, "requires_shared_database": false, "runs_without_other_participants": true}
+}
